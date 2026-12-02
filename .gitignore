@@ -2,3 +2,6 @@
 *.rgba
 iso/saida
 saida/
+
+# Chave privada que assina o firmware: NUNCA no git (quem tem a chave assina firmware que os aparelhos aceitam)
+/chave-privada/
