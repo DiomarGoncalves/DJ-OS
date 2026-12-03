@@ -6,6 +6,13 @@ para diferenciar firmwares de teste da mesma versão.
 
 ## [Não lançado]
 
+### Novo (03/12)
+- **MASTER só na controladora** (CONFIG → ÁUDIO, desligado de fábrica). No VirtualDJ, com o
+  MASTER da REV1 no zero o som parava mas o medidor da tela continuava andando: o botão age dentro
+  da controladora e o programa ficava sempre cheio. O DJ OS aplicava o botão duas vezes (no
+  aparelho e no programa), e no meio do curso o som ficava mais baixo que no VirtualDJ. Ligado, o
+  programa manda o som cheio e só a REV1 mexe no volume. No máximo nada muda.
+
 ### Corrigido (análise do motor de som, 02/12)
 - **MASTER no máximo distorcia.** O máximo somava +6 dB e o limitador espremia a música (com uma
   música alta e o TRIM no meio: o limitador abaixava 5 dB em cada batida e a distorção ia de

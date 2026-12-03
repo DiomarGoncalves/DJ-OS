@@ -35,6 +35,8 @@ pub struct Engine {
     /// Posição do botão MASTER e o modo de reforço (+6 dB), para recalcular o ganho.
     master_v: f32,
     master_reforco: bool,
+    /// MASTER só na controladora: o ganho digital fica no máximo, o botão age só no aparelho.
+    master_fixo: bool,
     hp: Smooth,
     hp_mix: Smooth,
     lim_master: Limiter,
@@ -149,6 +151,7 @@ impl Engine {
             master: Smooth::new(0.98, 0.002),
             master_v: 0.98,
             master_reforco: false,
+            master_fixo: false,
             hp: Smooth::new(0.72, 0.002),
             hp_mix: Smooth::new(0.0, 0.002),
             lim_master: Limiter::new(fs),
@@ -283,11 +286,15 @@ impl Engine {
             Cmd::Crossfader(v) => self.xf.set(v.clamp(0.0, 1.0)),
             Cmd::MasterLevel(v) => {
                 self.master_v = v;
-                self.master.set(master_gain(v, self.master_reforco));
+                self.atualiza_master();
             }
             Cmd::MasterBoost(on) => {
                 self.master_reforco = on;
-                self.master.set(master_gain(self.master_v, on));
+                self.atualiza_master();
+            }
+            Cmd::MasterFixo(on) => {
+                self.master_fixo = on;
+                self.atualiza_master();
             }
             Cmd::HeadphoneLevel(v) => self.hp.set(v * v * 2.0),
             Cmd::HeadphoneMix(v) => self.hp_mix.set(v.clamp(0.0, 1.0)),
@@ -341,6 +348,13 @@ impl Engine {
     }
 
     /// Escolhe o deck de referência para o sync: outro deck tocando, o mais alto no fader.
+    /// Ganho do master a partir do botão, do reforço e do modo "MASTER só na controladora"
+    /// (nesse modo o botão é ignorado aqui: vale a posição de máximo).
+    fn atualiza_master(&mut self) {
+        let v = if self.master_fixo { 1.0 } else { self.master_v };
+        self.master.set(master_gain(v, self.master_reforco));
+    }
+
     fn sync_master(&self, d: usize) -> Option<usize> {
         let usable = |i: usize| i != d && self.decks[i].has_bpm();
         let pick = |playing_only: bool| {

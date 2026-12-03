@@ -443,6 +443,28 @@ fn master_no_maximo_e_0_db() {
 }
 
 #[test]
+fn master_so_na_controladora_ignora_o_botao() {
+    // Como no VirtualDJ com a REV1: o botão MASTER age dentro da controladora, o programa manda
+    // o som cheio. Desligando o modo, volta a valer a posição do botão.
+    let mut r = rig();
+    r.send(Cmd::Load { deck: 0, track: track(128.0) });
+    r.send(Cmd::PlayToggle(0));
+    r.send(Cmd::MasterLevel(1.0));
+    r.run(48000);
+    let cheio = r.run(24000)[0];
+    r.send(Cmd::MasterLevel(0.0));
+    r.run(24000);
+    assert!(r.run(24000)[0] < 1e-4, "modo normal: MASTER no zero cala");
+    r.send(Cmd::MasterFixo(true));
+    r.run(24000);
+    let p = r.run(24000)[0];
+    assert!((p - cheio).abs() < 0.02 * cheio, "só na controladora: som cheio com o botão no zero ({p} x {cheio})");
+    r.send(Cmd::MasterFixo(false));
+    r.run(24000);
+    assert!(r.run(24000)[0] < 1e-4, "desligando o modo volta a posição do botão");
+}
+
+#[test]
 fn deck_fora_do_crossfader_ignora_o_crossfader() {
     let mut r = rig();
     r.send(Cmd::Load { deck: 1, track: track(128.0) });

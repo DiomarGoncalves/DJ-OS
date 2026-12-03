@@ -85,6 +85,9 @@ pub enum Cmd {
     MasterLevel(f32),
     /// Master com reforço: 0 dB no meio e +6 dB no máximo (modo antigo). Desligado: 0 dB no máximo.
     MasterBoost(bool),
+    /// MASTER só na controladora (como no VirtualDJ): o botão MASTER da REV1 mexe no volume dentro
+    /// do próprio aparelho, então o programa manda o som sempre cheio e ignora o MIDI do MASTER.
+    MasterFixo(bool),
     HeadphoneLevel(f32),
     /// 0 = só cue, 1 = só master.
     HeadphoneMix(f32),

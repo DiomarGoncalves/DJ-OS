@@ -139,6 +139,7 @@ fn main() -> eframe::Result<()> {
     }
     // Diagnóstico: DJOS_MUDO zera master e fone (testes sem som saindo).
     if std::env::var_os("DJOS_MUDO").is_some() {
+        cmd.send(shared::Cmd::MasterFixo(false));
         cmd.send(shared::Cmd::MasterLevel(0.0));
         cmd.send(shared::Cmd::HeadphoneLevel(0.0));
     }
