@@ -49,6 +49,8 @@ pub struct Settings {
     pub phone_in: usize,
     /// Ganho automático: nivela o volume das músicas.
     pub auto_gain: bool,
+    /// Master com reforço de +6 dB no máximo (modo antigo). Desligado: máximo = 0 dB.
+    pub master_reforco: bool,
     /// Onde gravar o set: índice em `record::TARGETS`.
     pub rec_target: usize,
     /// Tela principal com os 4 decks (senão, os 2 da frente).
@@ -105,6 +107,7 @@ impl Default for Settings {
             light_mode: 0,
             phone_in: 0,
             auto_gain: true,
+            master_reforco: false,
             rec_target: 0,
             four_decks: true,
             eq_iso: true,
@@ -162,6 +165,7 @@ impl Settings {
                 "modo_leve" => s.light_mode = num(LIGHT_MODES.len()).unwrap_or(0),
                 "celular_bt" => s.phone_in = num(crate::phone::ROUTES.len()).unwrap_or(0),
                 "ganho_automatico" => s.auto_gain = v == "sim",
+                "master_reforco" => s.master_reforco = v == "sim",
                 "gravar_em" => s.rec_target = num(crate::record::TARGETS.len()).unwrap_or(0),
                 "quatro_decks" => s.four_decks = v == "sim",
                 "eq_isolador" => s.eq_iso = v != "nao",
@@ -207,7 +211,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -240,7 +244,8 @@ impl Settings {
             yn(self.trava_load),
             self.fim_aviso,
             yn(self.play_batida),
-            yn(self.mostrar_fila)
+            yn(self.mostrar_fila),
+            yn(self.master_reforco)
         )
     }
 
@@ -277,6 +282,7 @@ impl Settings {
         cmd.send(Cmd::AmbientDuck(self.ambient_duck));
         cmd.send(Cmd::LineInRoute(crate::phone::route_target(self.phone_in)));
         cmd.send(Cmd::AutoGain(self.auto_gain));
+        cmd.send(Cmd::MasterBoost(self.master_reforco));
         *crate::pw_out::PREFERIDA.lock() = self.saida_som.clone();
         crate::pw_out::BUFFER.store(AUDIO_BUFFERS[self.audio_buffer.min(AUDIO_BUFFERS.len() - 1)], std::sync::atomic::Ordering::Relaxed);
     }
@@ -302,6 +308,7 @@ pub enum Action {
     BtPair(String, String),
     PhoneIn,
     AutoGain,
+    MasterReforco,
     RecTarget,
     FwSearch,
     FwInstall(std::path::PathBuf),
@@ -516,6 +523,12 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
                 action: Action::AutoGain,
             });
             v.push(Row::Info(format!("Leva cada música a {:.0} LUFS (de {:+.0} a {:+.0} dB); o TRIM ajusta por cima.", crate::loudness::TARGET_LUFS, crate::loudness::MIN_GAIN_DB, crate::loudness::MAX_GAIN_DB)));
+            v.push(Row::Item {
+                label: "Master com reforço (+6 dB no máximo)".into(),
+                value: if s.master_reforco { "LIGADO" } else { "DESLIGADO" }.into(),
+                action: Action::MasterReforco,
+            });
+            v.push(Row::Info("Desligado: MASTER no máximo = a música sem aumento nem distorção. Ligado: modo antigo, sobe +6 dB e o limitador aperta.".into()));
             let b = AUDIO_BUFFERS[s.audio_buffer.min(AUDIO_BUFFERS.len() - 1)];
             v.push(Row::Item { label: "Folga do som (contra estalos)".into(), value: format!("{b} ({:.0} ms)", b as f64 / 48.0), action: Action::AudioBuffer });
             v.push(Row::Info("Estalos ou estática com o computador ocupado: aumente a folga (512 é o normal; 1024 para computador fraco)".into()));
@@ -919,6 +932,7 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
             return;
         }
         Action::AutoGain => a.settings.auto_gain = !a.settings.auto_gain,
+        Action::MasterReforco => a.settings.master_reforco = !a.settings.master_reforco,
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
         Action::PhoneIn => {
             a.settings.phone_in = next(a.settings.phone_in, crate::phone::ROUTES.len());
@@ -1101,6 +1115,7 @@ mod tests {
             light_mode: 1,
             phone_in: 3,
             auto_gain: false,
+            master_reforco: true,
             rec_target: 2,
             four_decks: true,
             eq_iso: false,

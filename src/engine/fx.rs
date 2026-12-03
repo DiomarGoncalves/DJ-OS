@@ -146,6 +146,9 @@ pub struct FxSlot {
     plate: Box<super::plate::Plate>,
     // flanger
     mod_line: DelayLine,
+    /// Atraso do flanger que vale agora (amostras): anda até o do LFO sem pular quando muda a
+    /// divisão de batida (o pulo do atraso estalava). Negativo = ainda não começou.
+    fl_d: f32,
     // phaser
     ap: [[f32; 2]; 6],
     ph_a: f32,
@@ -189,6 +192,7 @@ impl FxSlot {
             wet_hp: StereoBiquad::default(),
             plate: Box::new(super::plate::Plate::new(fs)),
             mod_line: DelayLine::new((fs * 0.02) as usize),
+            fl_d: -1.0,
             ap: [[0.0; 2]; 6],
             ph_a: 0.0,
             ph_fb: [0.0; 2],
@@ -253,6 +257,7 @@ impl FxSlot {
         self.wet_hp.reset();
         self.plate.clear();
         self.mod_line.clear();
+        self.fl_d = -1.0;
         self.ap = [[0.0; 2]; 6];
         self.ph_fb = [0.0; 2];
         self.bp.reset();
@@ -362,8 +367,11 @@ impl FxSlot {
             // compensado para não subir com o efeito.
             FxKind::Flanger => {
                 let l = self.lfo(ctx);
-                let d = (0.0003 + 0.0077 * l) * fs;
-                let r = self.mod_line.read(d);
+                let alvo = (0.0003 + 0.0077 * l) * fs;
+                // Anda no máximo ~0,5 amostra por amostra (um flanger varrendo no ritmo já anda
+                // menos que isso): troca de divisão vira uma varredura rápida, não um pulo.
+                self.fl_d = if self.fl_d < 0.0 { alvo } else { self.fl_d + (alvo - self.fl_d).clamp(-0.5, 0.5) };
+                let r = self.mod_line.read(self.fl_d);
                 let regen = 0.25 + 0.45 * lvl;
                 self.mod_line.write([soft(x[0] + r[0] * regen), soft(x[1] + r[1] * regen)]);
                 let m = lvl * inp;
@@ -425,18 +433,34 @@ impl FxSlot {
                     self.prog = 0.0;
                     self.roll_len = alvo;
                 }
+                // Emenda do pedaço repetido (o fim colado no começo): o som apaga e acende em
+                // 1,5 ms em volta dela, senão cada repetição estala.
+                let f = (0.0015 * fs).max(1.0);
                 let y = if self.prog < self.roll_len {
                     // Gravando a primeira volta: passa o som e guarda.
                     self.delay.write(x);
-                    x
+                    let e = ((self.roll_len - self.prog) / f).min(1.0);
+                    [x[0] * e, x[1] * e]
                 } else {
-                    if alvo < self.roll_len {
-                        self.roll_len = alvo;
-                    }
-                    // Repete: lê a volta anterior e grava ela de novo (fica em loop).
-                    let r = self.delay.read(self.roll_len);
+                    // Repete: lê a volta anterior e grava ela de novo (fica em loop). A leitura
+                    // conta a partir da última amostra gravada: `roll_len - 1` dá a volta com
+                    // exatamente `roll_len` amostras (com `roll_len` a emenda andava 1 amostra
+                    // por volta e saía do lugar do apagar e acender).
+                    let r = self.delay.read(self.roll_len - 1.0);
                     self.delay.write(r);
-                    r
+                    let ph = (self.prog - self.roll_len).rem_euclid(self.roll_len);
+                    let e = (ph / f).min((self.roll_len - ph) / f).clamp(0.0, 1.0);
+                    // Divisão menor com ele soando: encolhe só na emenda (som apagado) e a
+                    // repetição nova começa ali, com o fim do pedaço atual. No meio da repetição
+                    // a emenda mudaria de lugar e estalaria a cada volta.
+                    if alvo < self.roll_len - 0.5 && ph + 1.0 >= self.roll_len {
+                        self.roll_len = alvo;
+                        self.prog = self.roll_len - 1.0;
+                    } else if self.prog >= 3.0 * self.roll_len {
+                        // Mantém a conta pequena (f32 perde a precisão depois de minutos).
+                        self.prog -= self.roll_len;
+                    }
+                    [r[0] * e, r[1] * e]
                 };
                 self.prog += 1.0;
                 let m = lvl * inp;
@@ -557,4 +581,46 @@ pub fn demo(track: &crate::track::Track, dir: &std::path::Path) -> std::io::Resu
     f.write_all(&pcm)?;
     println!("echo-robo      1/8 → 1/16 → 1/32 → 1/64 → desliga");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Diagnóstico do ROLL: mostra o estado do efeito em cada salto grande da saída.
+    #[test]
+    #[ignore]
+    fn roll_por_dentro() {
+        let fs = 48000.0f32;
+        let mut fx = FxSlot::new(FxKind::Roll, fs);
+        let bl = fs * 60.0 / 128.0;
+        let mut ant = 0.0f32;
+        for i in 0..(fs as usize * 6) {
+            let t = i as f32 / fs;
+            if i == (0.3 * fs) as usize {
+                fx.set_level(1.0);
+                fx.set_active(true);
+            }
+            if i == (1.2 * fs) as usize {
+                fx.beats = 1.0;
+            }
+            if i == (1.67 * fs) as usize {
+                fx.set_active(false);
+            }
+            if i == (2.4 * fs) as usize {
+                fx.set_active(true);
+            }
+            if i == (3.3 * fs) as usize {
+                fx.beats = 0.5;
+            }
+            let v = 0.5 * (2.0 * PI * 50.0 * t).sin() + 0.3 * (2.0 * PI * 220.0 * t).sin();
+            let ctx = FxCtx { beat_len: bl, beat_pos: i as f64 / bl as f64 };
+            let y = fx.process([v, v], &ctx)[0];
+            if (y - ant).abs() > 0.05 {
+                let ph = (fx.prog - fx.roll_len).rem_euclid(fx.roll_len);
+                println!("{t:.5} s: {ant:.3} → {y:.3}  prog {:.0} len {:.1} ph {ph:.1} inp {:.4}", fx.prog, fx.roll_len, fx.input.cur);
+            }
+            ant = y;
+        }
+    }
 }

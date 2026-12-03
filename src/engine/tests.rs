@@ -21,6 +21,19 @@ fn deck_with(bpm: f64) -> Deck {
     d
 }
 
+/// Ligar o keylock tocando (pitch fora do zero) não abre buraco no som: antes o keylock
+/// recomeçava do silêncio e o volume caía a zero e subia em ~21 ms.
+#[test]
+fn keylock_liga_sem_buraco() {
+    let mut d = tone_deck(false);
+    render(&mut d, 24000);
+    d.keylock = true;
+    let out = render(&mut d, 4800);
+    // Volume (pico) em janelas de 5 ms (> 1 ciclo de 220 Hz): nenhuma pode cair muito.
+    let menor = out.chunks(240).map(|w| w.iter().fold(0.0f32, |a, s| a.max(s[0].abs()))).fold(f32::MAX, f32::min);
+    assert!(menor > 0.3 * 0.7, "volume caiu para {menor:.3} (normal 0,3) ao ligar o keylock");
+}
+
 /// Toca `frames` frames no deck e devolve o último bloco renderizado (pós-fader).
 fn render(d: &mut Deck, frames: usize) -> Vec<[f32; 2]> {
     let mut out = Vec::with_capacity(frames);
@@ -300,7 +313,11 @@ fn noise(n: usize, seed: &mut u32) -> Vec<[f32; 2]> {
 #[test]
 fn efeitos_nao_estouram() {
     let mut seed = 99u32;
+    let so: Option<String> = std::env::var("DJOS_SO").ok();
     for kind in FxKind::ALL {
+        if so.as_ref().is_some_and(|x| *x != format!("{kind:?}")) {
+            continue;
+        }
         for &beats in &BEATS {
             let mut f = FxSlot::new(kind, FS as f32);
             f.beats = beats;
@@ -410,13 +427,19 @@ fn crossfader_corta_o_lado_oposto() {
 }
 
 #[test]
-fn master_no_meio_e_0_db() {
+fn master_no_maximo_e_0_db() {
     use super::master_gain;
-    assert_eq!(master_gain(0.0), 0.0);
-    assert!((master_gain(0.5) - 1.0).abs() < 1e-6);
     let db = |g: f32| 20.0 * g.log10();
-    assert!((db(master_gain(1.0)) - 6.0).abs() < 0.1);
-    assert!((db(master_gain(0.25)) + 12.0).abs() < 0.1);
+    // Normal: máximo = 0 dB (não empurra a música contra o limitador), meio -6 dB.
+    assert_eq!(master_gain(0.0, false), 0.0);
+    assert!((master_gain(1.0, false) - 1.0).abs() < 1e-6);
+    assert!((db(master_gain(0.5, false)) + 6.0).abs() < 0.1);
+    assert!((db(master_gain(0.25, false)) + 12.0).abs() < 0.1);
+    // Reforço (modo antigo): 0 dB no meio, +6 dB no máximo.
+    assert_eq!(master_gain(0.0, true), 0.0);
+    assert!((master_gain(0.5, true) - 1.0).abs() < 1e-6);
+    assert!((db(master_gain(1.0, true)) - 6.0).abs() < 0.1);
+    assert!((db(master_gain(0.25, true)) + 12.0).abs() < 0.1);
 }
 
 #[test]
@@ -519,7 +542,11 @@ fn batidas_incluem_uma_e_meia() {
 #[test]
 fn forca_zero_nao_muda_o_som() {
     let mut seed = 11u32;
+    let so: Option<String> = std::env::var("DJOS_SO").ok();
     for kind in FxKind::ALL {
+        if so.as_ref().is_some_and(|x| *x != format!("{kind:?}")) {
+            continue;
+        }
         let mut f = FxSlot::new(kind, FS as f32);
         f.set_level(0.0);
         f.set_active(true);
@@ -951,6 +978,11 @@ fn comparacao_de_som() {
 
     let mut r = rig();
     r.send(Cmd::AutoGain(true));
+    // DJOS_SOM_MASTER=<0..1> põe o botão MASTER nessa posição; DJOS_SOM_REFORCO=1 usa o modo antigo (+6 dB).
+    if let Some(m) = std::env::var("DJOS_SOM_MASTER").ok().and_then(|v| v.parse::<f32>().ok()) {
+        r.send(Cmd::MasterBoost(std::env::var_os("DJOS_SOM_REFORCO").is_some()));
+        r.send(Cmd::MasterLevel(m));
+    }
     r.send(Cmd::Load { deck: 0, track: t.clone() });
     r.send(Cmd::Fader { deck: 0, v: 1.0 });
     r.send(Cmd::Crossfader(0.5));
@@ -1371,12 +1403,18 @@ fn medir_tempo_bloco() {
 /// Cada item: (situação, segundos por bloco, quantas vezes pode pesar mais que tocar sem efeito).
 fn tempos_do_show(r: &mut Rig) -> Vec<(&'static str, f64, f64)> {
     let mut buf = vec![0.0f32; 512 * 4];
+    // Tempo de processador da thread (o trabalho do motor), não o relógio de parede: com o PC
+    // ocupado (outros programas) o relógio conta a espera e o teste falhava à toa. Imitando o
+    // notebook velho (lento.sh, que limita a cota do processador) vale o relógio: é ele que mostra
+    // a lentidão.
+    let relogio = std::env::var_os("DJOS_LENTO").is_some();
     let mut medir = |r: &mut Rig, blocos: usize| {
-        let t0 = std::time::Instant::now();
+        let (t0, c0) = (std::time::Instant::now(), cpu_da_thread());
         for _ in 0..blocos {
             r.engine.process(&mut buf, 4);
         }
-        t0.elapsed().as_secs_f64() / blocos as f64
+        let c = cpu_da_thread() - c0;
+        (if c > 0.0 && !relogio { c } else { t0.elapsed().as_secs_f64() }) / blocos as f64
     };
     let mut res = Vec::new();
     for d in 0..2 {
@@ -1446,4 +1484,546 @@ fn motor_zera_denormais() {
     #[cfg(target_arch = "x86_64")]
     assert_eq!(x, 0.0, "denormal não foi zerado");
     let _ = x;
+}
+
+// ------------------------------------------------------------------ distorção no master
+
+/// "Música" de teste para medir distorção: grave de 50 Hz e um tom de 1 kHz, com o pico em
+/// `pico` (música masterizada alta fica perto de -1 dBFS). Sem o clique da batida: um grave
+/// contínuo é o pior caso para o limitador (ele fica trabalhando o tempo todo).
+fn dois_tons(secs: f64, pico: f32) -> Arc<Track> {
+    let mut t = synthetic(secs, FS, 128.0, 0.25);
+    let n = t.frames;
+    for i in 0..n {
+        let x = i as f64 / FS;
+        let v = (0.75 * (2.0 * std::f64::consts::PI * 50.0 * x).sin() + 0.25 * (2.0 * std::f64::consts::PI * 1000.0 * x).sin()) as f32 * pico;
+        t.data[2 * i] = v;
+        t.data[2 * i + 1] = v;
+    }
+    t.loudness = crate::loudness::measure(&t.data, FS).unwrap_or(f32::NAN);
+    Arc::new(t)
+}
+
+/// Amplitude da frequência `f` (Goertzel com janela de Hann).
+fn amplitude(x: &[f32], f: f64) -> f64 {
+    let n = x.len();
+    let w = 2.0 * std::f64::consts::PI * f / FS;
+    let c = 2.0 * w.cos();
+    let (mut s1, mut s2) = (0.0f64, 0.0f64);
+    for (i, v) in x.iter().enumerate() {
+        let h = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+        let s0 = *v as f64 * h + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    (s1 * s1 + s2 * s2 - c * s1 * s2).sqrt() * 4.0 / n as f64
+}
+
+/// Distorção do master (dB em relação ao tom de 1 kHz): produtos de intermodulação em volta do
+/// 1 kHz (o grave "sujando" o agudo, que é o que se ouve como som rachado) e harmônicas do grave.
+fn distorcao(saida: &[f32]) -> f64 {
+    let t = amplitude(saida, 1000.0).max(1e-12);
+    let produtos = [950.0, 1050.0, 900.0, 1100.0, 850.0, 1150.0, 150.0, 250.0, 3000.0];
+    let soma: f64 = produtos.iter().map(|f| amplitude(saida, *f).powi(2)).sum();
+    20.0 * (soma.sqrt() / t).log10()
+}
+
+/// Toca a música nos decks pedidos com MASTER em `master` e devolve (saída do master, quanto o
+/// limitador baixou no pior momento em dB, pico antes do limitador).
+fn tocar_master(decks: &[usize], master: f32, reforco: bool, trim: f32, auto: bool, pico: f32) -> (Vec<f32>, f64) {
+    let mut r = rig();
+    r.send(Cmd::AutoGain(auto));
+    r.send(Cmd::MasterBoost(reforco));
+    for &d in decks {
+        r.send(Cmd::Load { deck: d, track: dois_tons(6.0, pico) });
+        r.send(Cmd::Fader { deck: d, v: 1.0 });
+        r.send(Cmd::Trim { deck: d, v: trim });
+        r.send(Cmd::Play(d));
+    }
+    r.send(Cmd::Crossfader(0.5));
+    r.send(Cmd::MasterLevel(master));
+    let mut buf = vec![0.0f32; 512 * 4];
+    let mut saida = Vec::new();
+    let mut pior = 1.0f32;
+    for b in 0..(4 * 48000 / 512) {
+        r.engine.process(&mut buf, 4);
+        pior = pior.min(r.snap.lock().master_limit);
+        // Mede depois de 1 s (rampas e limitador assentados).
+        if b >= 48000 / 512 {
+            saida.extend(buf.chunks_exact(4).map(|f| f[0]));
+        }
+    }
+    (saida, 20.0 * (pior as f64).log10())
+}
+
+/// Diagnóstico: distorção do master em cada posição do botão MASTER, com um e com dois decks.
+/// `cargo test --release medir_distorcao_master -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn medir_distorcao_master() {
+    for reforco in [false, true] {
+        println!("--- master {}", if reforco { "com reforço (modo antigo, +6 dB no máximo)" } else { "normal (0 dB no máximo)" });
+        for (nome, decks) in [("1 deck", vec![0usize]), ("2 decks (mixando)", vec![0, 1])] {
+            for auto in [false, true] {
+                for master in [0.5f32, 0.75, 1.0] {
+                    let (s, lim) = tocar_master(&decks, master, reforco, 0.5, auto, 0.89);
+                    let pico = s.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+                    println!(
+                        "{nome:18} ganho auto {:3} MASTER {:4.0}%  limitador {:6.1} dB  pico {:5.2} dBFS  distorção {:6.1} dB",
+                        if auto { "sim" } else { "não" },
+                        master * 100.0,
+                        lim,
+                        20.0 * (pico as f64).log10(),
+                        distorcao(&s)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Uma música alta (pico -1 dBFS), TRIM no meio, MASTER no máximo: sai limpa, sem o limitador
+/// apertar. Antes o máximo somava +6 dB e o limitador espremia (-5 dB, distorção de -51 dB).
+#[test]
+fn master_no_maximo_nao_distorce() {
+    for auto in [false, true] {
+        let (s, lim) = tocar_master(&[0], 1.0, false, 0.5, auto, 0.89);
+        let d = distorcao(&s);
+        assert!(lim > -0.1, "limitador apertou {lim:.1} dB (ganho auto {auto})");
+        assert!(d < -90.0, "distorção {d:.1} dB (ganho auto {auto})");
+    }
+}
+
+// ------------------------------------------------------------------ caça aos estalos
+
+/// Música lisa (sem clique na batida): grave de 50 Hz + 220 Hz. O maior salto entre duas
+/// amostras seguidas fica perto de 0,013; um estalo é um salto bem maior que isso.
+fn lisa(secs: f64, f2: f64) -> Arc<Track> {
+    let mut t = synthetic(secs, FS, 128.0, 0.25);
+    for i in 0..t.frames {
+        let x = i as f64 / FS;
+        let v = (0.5 * (2.0 * std::f64::consts::PI * 50.0 * x).sin() + 0.3 * (2.0 * std::f64::consts::PI * f2 * x).sin()) as f32;
+        t.data[2 * i] = v;
+        t.data[2 * i + 1] = v;
+    }
+    Arc::new(t)
+}
+
+/// Roda um roteiro de comandos com os dois decks tocando e devolve o maior salto entre amostras
+/// seguidas do master (e do fone), em múltiplos do maior salto da música sozinha.
+fn maior_salto(mut roteiro: Vec<(usize, Cmd)>) -> f32 {
+    let mut r = rig();
+    for d in 0..2 {
+        r.send(Cmd::Load { deck: d, track: lisa(30.0, if d == 0 { 220.0 } else { 330.0 }) });
+        r.send(Cmd::Fader { deck: d, v: 1.0 });
+        r.send(Cmd::Trim { deck: d, v: 0.35 });
+        r.send(Cmd::Play(d));
+    }
+    r.send(Cmd::Crossfader(0.5));
+    r.send(Cmd::MasterLevel(0.5));
+    // Bloco curto (64 quadros), como uma folga pequena: os comandos caem no meio da música.
+    let mut buf = vec![0.0f32; 64 * 4];
+    let mut ant = [0.0f32; 4];
+    let mut pior = 0.0f32;
+    let mut base = 0.0f32;
+    let total = 12 * 48000 / 64;
+    roteiro.sort_by_key(|(b, _)| *b);
+    let mut roteiro = roteiro.into_iter().peekable();
+    for b in 0..total {
+        while roteiro.peek().is_some_and(|(q, _)| *q <= b) {
+            r.send(roteiro.next().unwrap().1);
+        }
+        r.engine.process(&mut buf, 4);
+        for f in buf.chunks_exact(4) {
+            for c in [0, 2] {
+                let d = (f[c] - ant[c]).abs();
+                // O primeiro segundo é a referência (os dois decks tocando sem mexer em nada).
+                if b < 48000 / 64 {
+                    if b > 4800 / 64 {
+                        base = base.max(d);
+                    }
+                } else {
+                    if c == 0 && d > 0.05 && std::env::var_os("DJOS_ONDE").is_some() {
+                        println!("  ESTALO {:.4} → {:.4} em {:.5} s", ant[c], f[c], b as f64 * 64.0 / 48000.0);
+                    }
+                    if d > pior && std::env::var_os("DJOS_ONDE").is_some() {
+                        println!("  salto {:.4} em {:.4} s (canal {c})", d, b as f64 * 64.0 / 48000.0);
+                    }
+                    pior = pior.max(d);
+                }
+            }
+            ant.copy_from_slice(f);
+        }
+    }
+    if std::env::var_os("DJOS_ONDE").is_some() {
+        println!("  referência (1º segundo) {base:.4}, pior {pior:.4}");
+    }
+    pior / base.max(1e-6)
+}
+
+/// Mede o maior salto do som (estalo) em cada efeito e em cada comando do deck, com os dois
+/// decks tocando. Devolve (nome, salto em múltiplos do da música, limite).
+fn estalos() -> Vec<(String, f32, f32)> {
+    let seg = |s: f64| (s * 48000.0 / 64.0) as usize;
+    let so: Option<String> = std::env::var("DJOS_SO").ok();
+    let mut v = Vec::new();
+    for kind in FxKind::ALL {
+        if so.as_ref().is_some_and(|x| *x != format!("{kind:?}")) {
+            continue;
+        }
+        let mut rot = vec![(0, Cmd::FxKind { deck: 0, slot: 0, kind })];
+        for k in 0..5 {
+            let t0 = 1.3 + k as f64 * 2.1;
+            rot.push((seg(t0), Cmd::FxLevel { deck: 0, slot: 0, v: 0.2 }));
+            rot.push((seg(t0) + 1, Cmd::FxActive { deck: 0, slot: 0, on: true }));
+            for i in 1..=10 {
+                rot.push((seg(t0 + 0.08 * i as f64), Cmd::FxLevel { deck: 0, slot: 0, v: 0.2 + 0.08 * i as f32 }));
+            }
+            rot.push((seg(t0 + 0.9), Cmd::FxBeats { deck: 0, slot: 0, beats: if k % 2 == 0 { 0.5 } else { 1.0 } }));
+            rot.push((seg(t0 + 1.37), Cmd::FxActive { deck: 0, slot: 0, on: false }));
+        }
+        // Ruído e esmagador (bitcrusher) são ásperos de propósito: o salto é o próprio efeito.
+        let limite = if matches!(kind, FxKind::Noise | FxKind::Crush) { f32::INFINITY } else { 2.5 };
+        v.push((format!("efeito {kind:?}"), maior_salto(rot), limite));
+    }
+    if so.is_some() {
+        return v;
+    }
+    let deck: Vec<(&str, f32, Vec<(usize, Cmd)>)> = vec![
+        ("hot cue (pular tocando)", 2.5, (0..8).flat_map(|k| [(seg(1.5 + k as f64 * 1.2), Cmd::Hotcue { deck: 0, idx: 0, down: true }), (seg(1.5 + k as f64 * 1.2) + 3, Cmd::Hotcue { deck: 0, idx: 0, down: false })]).collect()),
+        ("play/pausa", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::PlayToggle(0))).collect()),
+        ("loop liga/desliga", 2.5, (0..8).flat_map(|k| [(seg(1.5 + k as f64 * 1.2), Cmd::LoopAuto { deck: 0, beats: 1.0 }), (seg(2.1 + k as f64 * 1.2), Cmd::LoopToggle(0))]).collect()),
+        ("beat jump", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::BeatJump { deck: 0, beats: if k % 2 == 0 { 4.0 } else { -2.0 } })).collect()),
+        ("EQ grave corta e volta", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::Eq { deck: 0, band: 0, v: if k % 2 == 0 { 0.0 } else { 0.5 } })).collect()),
+        // Pulo instantâneo de um extremo ao outro (a mão não faz isso): só não pode piorar.
+        ("filtro de um lado ao outro", 15.0, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::Filter { deck: 0, v: if k % 2 == 0 { 0.05 } else { 0.95 } })).collect()),
+        ("filtro girado rápido (300 ms)", 2.5, (0..4).flat_map(|k| (0..=60).map(move |i| (seg(1.5 + k as f64 * 2.0) + i * 4, Cmd::Filter { deck: 0, v: if k % 2 == 0 { 0.05 + 0.9 * i as f32 / 60.0 } else { 0.95 - 0.9 * i as f32 / 60.0 } }))).collect()),
+        ("crossfader de um lado ao outro", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::Crossfader(if k % 2 == 0 { 0.0 } else { 1.0 }))).collect()),
+        ("CUE do fone liga/desliga", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::Pfl { deck: 0, on: k % 2 == 0 })).collect()),
+        ("keylock liga/desliga", 2.5, (0..10).map(|k| (seg(1.4 + k as f64 * 0.97), Cmd::Keylock { deck: 0, on: k % 2 == 0 })).collect()),
+    ];
+    for (nome, limite, rot) in deck {
+        v.push((format!("deck {nome}"), maior_salto(rot), limite));
+    }
+    v
+}
+
+/// Diagnóstico: o salto de cada situação. `DJOS_SO=Flanger` mede só um efeito.
+/// `cargo test --release caca_estalos -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn caca_estalos() {
+    for (nome, salto, _) in estalos() {
+        println!("{nome:40} maior salto {salto:6.1}× o da música");
+    }
+}
+
+/// Ligar/desligar/girar efeito, hot cue, loop, beat jump, CUE do fone etc. com dois decks
+/// tocando não pode dar estalo (salto bem maior que o normal da música).
+#[test]
+fn sem_estalos_nos_efeitos_e_comandos() {
+    let ruins: Vec<String> = estalos()
+        .into_iter()
+        .filter(|(_, salto, limite)| salto > limite)
+        .map(|(nome, salto, limite)| format!("{nome}: {salto:.1}× (limite {limite}×)"))
+        .collect();
+    assert!(ruins.is_empty(), "estalos: {ruins:#?}");
+}
+
+// ------------------------------------------------------------------ sessão longa de mixagem
+
+/// Sessão longa simulada: um "DJ robô" mixa dois decks por vários minutos (carrega música no deck
+/// de fora, toca no fone, sobe o fader, corta o grave, efeito, filtro, passa o crossfader, hot cue,
+/// loop, beat jump, keylock, pitch) enquanto outra thread trava a "tela" (segura o retrato do
+/// motor por 2 s a cada 10 s, como a tela congelada). Mede estalos (salto na 2ª diferença do
+/// master: a música lisa quase não tem; um estalo tem), blocos lentos e o limitador.
+///
+/// DJOS_MINUTOS=<n> (padrão 10)
+/// `cargo test --release sessao_longa_de_mixagem -- --ignored --nocapture`
+/// e imitando o notebook velho: `ferramentas/lento.sh cargo test --release ...`
+#[test]
+#[ignore]
+fn sessao_longa_de_mixagem() {
+    const BLOCO: usize = 128; // 2,7 ms: folga pequena, os comandos caem no meio da música
+    let minutos: f64 = std::env::var("DJOS_MINUTOS").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0);
+    let (tx_cmd, rx_cmd) = rtrb::RingBuffer::new(4096);
+    let (trash_tx, mut trash_rx) = rtrb::RingBuffer::<Arc<Track>>::new(64);
+    let snap = Arc::new(Mutex::new(Snapshot::default()));
+    let mut eng = Engine::new(FS, rx_cmd, trash_tx, snap.clone());
+    let mut tx = tx_cmd;
+
+    // "Tela travada": segura o retrato do motor por 2 s a cada 10 s.
+    let parar = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tela = {
+        let (snap, parar) = (snap.clone(), parar.clone());
+        std::thread::spawn(move || {
+            let mut travadas = 0;
+            while !parar.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let g = snap.lock();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(g);
+                travadas += 1;
+            }
+            travadas
+        })
+    };
+
+    // Roteiro: rodadas de 40 s, cada uma uma transição do deck "no ar" para o outro.
+    let seg = |s: f64| (s * FS / BLOCO as f64) as usize;
+    let mut ev: Vec<(usize, &'static str, Cmd)> = Vec::new();
+    let mut rnd = 12345u64;
+    let mut sorteio = move |n: u64| {
+        rnd = rnd.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (rnd >> 33) % n
+    };
+    let efeitos: Vec<FxKind> = FxKind::ALL.into_iter().filter(|k| !matches!(k, FxKind::Noise | FxKind::Crush)).collect();
+    let rodadas = (minutos * 60.0 / 40.0).ceil() as usize;
+    let mut musicas: Vec<(usize, usize, Arc<Track>)> = Vec::new(); // (bloco, deck, música)
+    let freq = [180.0, 220.0, 247.0, 262.0, 294.0, 330.0, 370.0, 392.0];
+    musicas.push((0, 0, lisa(90.0, 220.0)));
+    ev.push((1, "começo", Cmd::Fader { deck: 0, v: 1.0 }));
+    ev.push((1, "começo", Cmd::Crossfader(0.0)));
+    ev.push((1, "começo", Cmd::Trim { deck: 0, v: 0.35 }));
+    ev.push((1, "começo", Cmd::Trim { deck: 1, v: 0.35 }));
+    ev.push((1, "começo", Cmd::MasterLevel(1.0)));
+    ev.push((2, "começo", Cmd::Play(0)));
+    for r in 0..rodadas {
+        let t = 2.0 + r as f64 * 40.0;
+        let (a, b) = (r % 2, 1 - r % 2); // a no ar, b entra
+        let xf_b = if b == 0 { 0.0 } else { 1.0 };
+        musicas.push((seg(t), b, lisa(90.0, freq[sorteio(8) as usize])));
+        ev.push((seg(t) + 1, "carregar", Cmd::Fader { deck: b, v: 0.0 }));
+        ev.push((seg(t + 1.0), "CUE no fone", Cmd::Pfl { deck: b, on: true }));
+        let kl = sorteio(2) == 0;
+        ev.push((seg(t + 1.5), "keylock", Cmd::Keylock { deck: b, on: kl }));
+        ev.push((seg(t + 1.6), "pitch", Cmd::Tempo { deck: b, v: 0.45 + 0.1 * sorteio(100) as f64 / 100.0 }));
+        ev.push((seg(t + 2.0), "play no fone", Cmd::Play(b)));
+        for k in 0..3 {
+            let h = seg(t + 3.0 + k as f64 * 1.3);
+            ev.push((h, "hot cue (fora do ar)", Cmd::Hotcue { deck: b, idx: 0, down: true }));
+            ev.push((h + 4, "hot cue (fora do ar)", Cmd::Hotcue { deck: b, idx: 0, down: false }));
+        }
+        for i in 0..=20 {
+            ev.push((seg(t + 8.0 + 0.1 * i as f64), "fader subindo", Cmd::Fader { deck: b, v: i as f32 / 20.0 }));
+        }
+        for i in 0..=20 {
+            let x = 0.5 * i as f32 / 20.0;
+            ev.push((seg(t + 10.0 + 0.05 * i as f64), "crossfader ao meio", Cmd::Crossfader(if a == 0 { x } else { 1.0 - x })));
+        }
+        for i in 0..=10 {
+            ev.push((seg(t + 12.0 + 0.1 * i as f64), "corta o grave", Cmd::Eq { deck: a, band: 0, v: 0.5 - 0.05 * i as f32 }));
+        }
+        let fx = efeitos[sorteio(efeitos.len() as u64) as usize];
+        ev.push((seg(t + 14.0), "efeito escolhido", Cmd::FxKind { deck: a, slot: 0, kind: fx }));
+        ev.push((seg(t + 14.1), Box::leak(format!("efeito liga ({fx:?})").into_boxed_str()), Cmd::FxActive { deck: a, slot: 0, on: true }));
+        for i in 0..=10 {
+            ev.push((seg(t + 14.2 + 0.15 * i as f64), "força do efeito", Cmd::FxLevel { deck: a, slot: 0, v: 0.3 + 0.06 * i as f32 }));
+        }
+        ev.push((seg(t + 17.0), "divisão do efeito", Cmd::FxBeats { deck: a, slot: 0, beats: if sorteio(2) == 0 { 0.5 } else { 1.0 } }));
+        for i in 0..=30 {
+            ev.push((seg(t + 18.0 + 0.1 * i as f64), "filtro descendo", Cmd::Filter { deck: a, v: 0.5 - 0.013 * i as f32 }));
+        }
+        for i in 0..=30 {
+            let x = 0.5 + 0.5 * i as f32 / 30.0;
+            ev.push((seg(t + 21.0 + 0.1 * i as f64), "crossfader para o deck novo", Cmd::Crossfader(if a == 0 { x } else { 1.0 - x })));
+        }
+        ev.push((seg(t + 24.5), "crossfader para o deck novo", Cmd::Crossfader(xf_b)));
+        ev.push((seg(t + 25.0), "efeito desliga", Cmd::FxActive { deck: a, slot: 0, on: false }));
+        ev.push((seg(t + 25.5), "CUE do fone sai", Cmd::Pfl { deck: b, on: false }));
+        ev.push((seg(t + 26.0), "para o deck que saiu", Cmd::PlayToggle(a)));
+        ev.push((seg(t + 26.5), "zera o deck que saiu", Cmd::Filter { deck: a, v: 0.5 }));
+        ev.push((seg(t + 26.6), "zera o deck que saiu", Cmd::Eq { deck: a, band: 0, v: 0.5 }));
+        ev.push((seg(t + 26.7), "zera o deck que saiu", Cmd::Fader { deck: a, v: 0.0 }));
+        // No ar: loop, sai do loop, beat jump, efeito rápido.
+        ev.push((seg(t + 28.0), "loop no ar", Cmd::LoopAuto { deck: b, beats: 4.0 }));
+        ev.push((seg(t + 31.0), "sai do loop", Cmd::LoopToggle(b)));
+        ev.push((seg(t + 33.0), "beat jump no ar", Cmd::BeatJump { deck: b, beats: 4.0 }));
+        let fx2 = efeitos[sorteio(efeitos.len() as u64) as usize];
+        ev.push((seg(t + 34.0), "efeito no ar", Cmd::FxKind { deck: b, slot: 1, kind: fx2 }));
+        ev.push((seg(t + 34.1), "efeito no ar", Cmd::FxLevel { deck: b, slot: 1, v: 0.6 }));
+        ev.push((seg(t + 34.2), Box::leak(format!("efeito no ar ({fx2:?})").into_boxed_str()), Cmd::FxActive { deck: b, slot: 1, on: true }));
+        ev.push((seg(t + 36.0), "efeito no ar desliga", Cmd::FxActive { deck: b, slot: 1, on: false }));
+    }
+    ev.sort_by_key(|e| e.0);
+    let mut ev = ev.into_iter().peekable();
+    let mut musicas = musicas.into_iter().peekable();
+
+    let total = seg(minutos * 60.0);
+    let orcamento = BLOCO as f64 / FS;
+    let mut buf = vec![0.0f32; BLOCO * 4];
+    let (mut x1, mut x2) = ([0.0f32; 2], [0.0f32; 2]);
+    let mut rotulo = "começo";
+    let mut estalos: Vec<(f32, f64, &str)> = Vec::new();
+    let mut tempos: Vec<f64> = Vec::with_capacity(total);
+    let mut cpus: Vec<f64> = Vec::with_capacity(total);
+    let mut lentos_por: std::collections::BTreeMap<&str, usize> = Default::default();
+    let (mut limitando, mut pior_lim, mut nan) = (0usize, 1.0f32, false);
+    for blk in 0..total {
+        while musicas.peek().is_some_and(|m| m.0 <= blk) {
+            let (_, d, t) = musicas.next().unwrap();
+            assert!(tx.push(Cmd::Load { deck: d, track: t }).is_ok());
+        }
+        while ev.peek().is_some_and(|e| e.0 <= blk) {
+            let (_, r, c) = ev.next().unwrap();
+            rotulo = r;
+            assert!(tx.push(c).is_ok());
+        }
+        let (t0, c0) = (std::time::Instant::now(), cpu_da_thread());
+        eng.process(&mut buf, 4);
+        tempos.push(t0.elapsed().as_secs_f64());
+        let c = cpu_da_thread() - c0;
+        cpus.push(c);
+        if c > 0.5 * orcamento {
+            *lentos_por.entry(rotulo).or_default() += 1;
+        }
+        while trash_rx.pop().is_ok() {}
+        let mut pior = 0.0f32;
+        for f in buf.chunks_exact(4) {
+            for c in 0..2 {
+                let x = f[c];
+                nan |= !x.is_finite();
+                pior = pior.max((x - 2.0 * x1[c] + x2[c]).abs());
+                x2[c] = x1[c];
+                x1[c] = x;
+            }
+        }
+        // 2ª diferença acima de 0,01 (um degrau de 1% do volume máximo): estalo.
+        if pior > 0.01 && blk > 2 {
+            estalos.push((pior, blk as f64 * orcamento, rotulo));
+        }
+        if let Some(s) = snap.try_lock() {
+            if s.master_limit < 0.944 {
+                limitando += 1;
+            }
+            pior_lim = pior_lim.min(s.master_limit);
+        }
+    }
+    parar.store(true, std::sync::atomic::Ordering::Relaxed);
+    let travadas = tela.join().unwrap();
+
+    let resumo = |v: &[f64]| {
+        let mut o = v.to_vec();
+        o.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: f64| o[((o.len() - 1) as f64 * q) as usize] * 1e3;
+        format!(
+            "médio {:.3} ms · 99% {:.3} · 99,9% {:.3} · pior {:.3} ms · acima de metade do bloco: {} · acima do bloco inteiro: {}",
+            v.iter().sum::<f64>() / v.len() as f64 * 1e3,
+            p(0.99),
+            p(0.999),
+            p(1.0),
+            v.iter().filter(|&&t| t > 0.5 * orcamento).count(),
+            v.iter().filter(|&&t| t > orcamento).count()
+        )
+    };
+    println!("sessão de {minutos} min, {rodadas} transições, {} blocos de {:.2} ms; a tela travou {travadas}× (200 ms cada)", total, orcamento * 1e3);
+    println!("trabalho do motor (processador da thread): {}", resumo(&cpus));
+    println!("relógio de parede (inclui o PC tirando a vez do teste): {}", resumo(&tempos));
+    println!("blocos de trabalho lento, pela última ação: {lentos_por:?}");
+    println!(
+        "limitador do master: apertou mais de 0,5 dB em {:.2}% dos blocos (no máximo {:.1} dB) · número inválido (NaN): {}",
+        100.0 * limitando as f64 / total as f64,
+        -20.0 * pior_lim.log10(),
+        if nan { "SIM" } else { "não" }
+    );
+    estalos.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    let mut por_acao: std::collections::BTreeMap<&str, (usize, f32)> = Default::default();
+    for (v, _, r) in &estalos {
+        let e = por_acao.entry(r).or_default();
+        e.0 += 1;
+        e.1 = e.1.max(*v);
+    }
+    println!("estalos (blocos com degrau acima de 0,01): {}", estalos.len());
+    for (r, (n, v)) in &por_acao {
+        println!("  {r:30} {n:5} bloco(s), pior degrau {v:.3}");
+    }
+    for (v, t, r) in estalos.iter().take(8) {
+        println!("  pior: {v:.3} em {:.0}:{:04.1} ({r})", (t / 60.0).floor(), t % 60.0);
+    }
+}
+
+/// Tempo de processador gasto por esta thread (s): não conta o tempo em que o sistema a tirou da vez.
+fn cpu_da_thread() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        t.tv_sec as f64 + t.tv_nsec as f64 * 1e-9
+    }
+    #[cfg(not(unix))]
+    {
+        0.0
+    }
+}
+
+/// O pior bloco (não a média) de cada situação, com dois decks: (bloco, situação, médio, pior),
+/// em segundos de processador da thread (não conta o sistema tirando a vez do teste). Os 10
+/// primeiros blocos (aquecimento) ficam de fora.
+fn picos(bloco: usize) -> Vec<(&'static str, f64, f64)> {
+    let mut res = Vec::new();
+    for (nome, kl, fx) in [("tocando", false, false), ("efeitos", false, true), ("keylock com pitch", true, false)] {
+        let mut r = rig();
+        for d in 0..2 {
+            r.send(Cmd::Load { deck: d, track: lisa(60.0, 220.0) });
+            r.send(Cmd::Fader { deck: d, v: 1.0 });
+            r.send(Cmd::Keylock { deck: d, on: kl });
+            if kl {
+                r.send(Cmd::Tempo { deck: d, v: 0.8 });
+            }
+            r.send(Cmd::Play(d));
+        }
+        let mut buf = vec![0.0f32; bloco * 4];
+        let mut v = Vec::new();
+        for b in 0..(20 * 48000 / bloco) {
+            // Efeito escolhido e ligado com a música tocando (no 1º segundo e a cada 4 s).
+            if fx && b % (4 * 48000 / bloco) == 48000 / bloco {
+                for d in 0..2 {
+                    let k = if (b / (4 * 48000 / bloco) + d) % 2 == 0 { FxKind::Echo } else { FxKind::Reverb };
+                    r.send(Cmd::FxKind { deck: d, slot: 0, kind: k });
+                    r.send(Cmd::FxActive { deck: d, slot: 0, on: true });
+                    r.send(Cmd::FxLevel { deck: d, slot: 0, v: 0.6 });
+                }
+            }
+            let c0 = cpu_da_thread();
+            r.engine.process(&mut buf, 4);
+            if b >= 10 {
+                v.push(cpu_da_thread() - c0);
+            }
+        }
+        res.push((nome, v.iter().sum::<f64>() / v.len() as f64, v.iter().cloned().fold(0.0, f64::max)));
+    }
+    res
+}
+
+/// Diagnóstico: o pior bloco de cada situação, por tamanho de bloco.
+/// `cargo test --release picos_por_bloco -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn picos_por_bloco() {
+    for bloco in [128usize, 512] {
+        let orc = bloco as f64 / 48000.0;
+        for (nome, media, pior) in picos(bloco) {
+            println!(
+                "bloco {bloco:4} ({:5.2} ms) {nome:18} médio {:.3} ms · pior {:.3} ms ({:4.0}% do bloco) · pior/médio {:5.1}×",
+                orc * 1e3,
+                media * 1e3,
+                pior * 1e3,
+                pior / orc * 100.0,
+                pior / media
+            );
+        }
+    }
+}
+
+/// Nenhuma situação pode fazer o trabalho em rajadas: com blocos de 128 (2,7 ms), o pior bloco
+/// cabe com folga (40%). O keylock fazia toda a busca numa amostra a cada 1024 (pior bloco 123%
+/// do bloco neste PC; no notebook velho, estalo mesmo com folga de 512) e escolher um efeito
+/// zerava 1,5 MB de uma vez (96%).
+#[test]
+fn sem_rajadas_no_bloco() {
+    #[cfg(not(debug_assertions))]
+    for (nome, media, pior) in picos(128) {
+        let orc = 128.0 / 48000.0;
+        assert!(pior < 0.4 * orc, "{nome}: pior bloco {:.3} ms ({:.0}% do bloco; média {:.3} ms)", pior * 1e3, pior / orc * 100.0, media * 1e3);
+    }
 }

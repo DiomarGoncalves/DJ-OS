@@ -83,6 +83,8 @@ pub enum Cmd {
     Pfl { deck: usize, on: bool },
     Crossfader(f32),
     MasterLevel(f32),
+    /// Master com reforço: 0 dB no meio e +6 dB no máximo (modo antigo). Desligado: 0 dB no máximo.
+    MasterBoost(bool),
     HeadphoneLevel(f32),
     /// 0 = só cue, 1 = só master.
     HeadphoneMix(f32),

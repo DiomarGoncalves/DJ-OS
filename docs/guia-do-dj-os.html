@@ -134,7 +134,7 @@ small { color: var(--muted); }
     <tr><td>FILTER</td><td>Centro: desligado. Esquerda abafa (tira agudo). Direita afina (tira grave).</td></tr>
     <tr><td>Crossfader</td><td>No meio os dois lados saem cheios. Curva e lado de cada deck em CONFIG → MIXER.</td></tr>
     <tr><td><kbd>CUE</kbd> do canal</td><td>Manda o canal para o fone. <kbd>MASTER CUE</kbd>: manda o master para o fone.</td></tr>
-    <tr><td>MASTER / HEADPHONES LEVEL</td><td>Volume do master e do fone. Um limitador segura o master para não distorcer se a soma passar do teto.</td></tr>
+    <tr><td>MASTER / HEADPHONES LEVEL</td><td>Volume do master e do fone. MASTER no máximo = a música no volume dela, sem aumento (como no VirtualDJ); no meio, -6 dB. O volume da festa vem do amplificador ou da mesa. Um limitador segura o master se dois decks somados passarem do teto.</td></tr>
   </table></div>
 </section>
 
@@ -212,6 +212,7 @@ small { color: var(--muted); }
   <h3>Áudio</h3>
   <div class="scroll"><table class="t">
     <tr><td>Ganho automático</td><td>Deixa as músicas no mesmo volume (desce até 12 dB, sobe até 3 dB). Vem ligado.</td></tr>
+    <tr><td>Master com reforço</td><td>Modo antigo do MASTER: 0 dB no meio e +6 dB no máximo. Vem desligado: com ele o limitador aperta a música e o som fica esmagado.</td></tr>
     <tr><td>Folga do som</td><td>256, 512 ou 1024. Mais folga, menos risco de estalo com o computador ocupado. 512 é o normal.</td></tr>
     <tr><td>Saída do som</td><td>Automática usa a controladora (master 1-2, fone 3-4). Dá para escolher outra placa.</td></tr>
     <tr><td>Gravar em</td><td>Automático (pendrive, se houver), aparelho ou pendrive.</td></tr>
@@ -270,6 +271,7 @@ small { color: var(--muted); }
   <h2>Se der problema</h2>
   <div class="scroll"><table class="t">
     <tr><td>Estalos ou chiado no som</td><td>CONFIG → ÁUDIO → Folga do som em 1024. Se continuar, traga os registros no pendrive: eles anotam quantas vezes o som atrasou e a temperatura.</td></tr>
+    <tr><td>Som distorcido ou esmagado</td><td>Abaixe o TRIM do canal (o medidor do canal não deve ficar no vermelho). Deixe "Master com reforço" desligado e aumente o volume no amplificador, não no MASTER.</td></tr>
     <tr><td>Grave fraco</td><td>Caixa na tomada, FILTER do canal no centro, LOW no centro. Música gravada baixa: suba o TRIM.</td></tr>
     <tr><td>BPM errado ou grade fora</td><td>Aba FUNÇÕES: BPM × 1,5 (ou × 2/3, × 2, ÷ 2) e "Batida aqui".</td></tr>
     <tr><td>LOAD não carrega</td><td>O deck está no ar. Pare o deck, ou feche o fader ou o crossfader dele.</td></tr>

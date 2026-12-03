@@ -151,11 +151,14 @@ pub fn db(db: f32) -> f32 {
 pub struct DelayLine {
     buf: Vec<[f32; 2]>,
     w: usize,
+    /// Quantas amostras foram gravadas desde a última limpeza (no máximo o tamanho): `clear`
+    /// zera só essas. Zerar os 4 s inteiros do eco a cada efeito escolhido pesava no bloco.
+    sujo: usize,
 }
 
 impl DelayLine {
     pub fn new(len: usize) -> Self {
-        Self { buf: vec![[0.0; 2]; len.max(8)], w: 0 }
+        Self { buf: vec![[0.0; 2]; len.max(8)], w: 0, sujo: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -181,10 +184,23 @@ impl DelayLine {
             self.w = 0;
         }
         self.buf[self.w] = v;
+        if self.sujo < self.buf.len() {
+            self.sujo += 1;
+        }
     }
 
+    /// Zera o que foi gravado (as últimas `sujo` posições, terminando em `w`).
     pub fn clear(&mut self) {
-        self.buf.iter_mut().for_each(|s| *s = [0.0; 2]);
+        let n = self.buf.len();
+        let k = self.sujo.min(n);
+        let ini = (self.w + n + 1 - k) % n;
+        if ini + k <= n {
+            self.buf[ini..ini + k].fill([0.0; 2]);
+        } else {
+            self.buf[ini..].fill([0.0; 2]);
+            self.buf[..ini + k - n].fill([0.0; 2]);
+        }
+        self.sujo = 0;
     }
 }
 

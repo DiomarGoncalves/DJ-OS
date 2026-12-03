@@ -132,6 +132,8 @@ pub struct Plate {
     taps: [usize; 12],
     /// Desvio mínimo alternado contra números "denormais" (deixam o processador lento no silêncio).
     tiny: f32,
+    /// Tocou algo desde a última limpeza? (Senão `clear` não precisa zerar nada.)
+    sujo: bool,
 }
 
 impl Plate {
@@ -154,6 +156,7 @@ impl Plate {
             damping: [Lp1::default(), Lp1::default()],
             taps: TAPS.map(|t| (t * fs) as usize),
             tiny: 1e-20,
+            sujo: true,
         };
         p.set_bandwidth(0.9);
         p.set_damping(0.2);
@@ -172,6 +175,10 @@ impl Plate {
     }
 
     pub fn clear(&mut self) {
+        if !self.sujo {
+            return;
+        }
+        self.sujo = false;
         self.bandwidth.y = 0.0;
         for l in self.input.iter_mut().chain(self.lattice.iter_mut()) {
             l.0.clear();
@@ -188,6 +195,7 @@ impl Plate {
     /// Uma amostra: `x` mono, `decay` de 0 a ~0,89 (tamanho da cauda). Devolve [esquerda, direita].
     #[inline]
     pub fn process(&mut self, x: f32, decay: f32) -> [f32; 2] {
+        self.sujo = true;
         self.tiny = -self.tiny;
         let mut x = self.bandwidth.process(x + self.tiny);
         x = self.input[0].process(x, IN_DIFF1);

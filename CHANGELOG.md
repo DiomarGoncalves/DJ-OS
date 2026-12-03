@@ -6,6 +6,32 @@ para diferenciar firmwares de teste da mesma versão.
 
 ## [Não lançado]
 
+### Corrigido (análise do motor de som, 02/12)
+- **MASTER no máximo distorcia.** O máximo somava +6 dB e o limitador espremia a música (com uma
+  música alta e o TRIM no meio: o limitador abaixava 5 dB em cada batida e a distorção ia de
+  -137 dB para -51 dB; numa música real, 93% do tempo apertando). Agora o MASTER no máximo é
+  0 dB, como no VirtualDJ: no meio é -6 dB. Quem quiser o jeito antigo: CONFIG → ÁUDIO →
+  "Master com reforço" (desligado de fábrica).
+- **Keylock em rajadas (estalos no notebook velho).** O keylock fazia todo o trabalho de um grão
+  numa amostra a cada 1024: o bloco em que isso caía nos dois decks levava 3× a média (no
+  notebook velho, mais que o tempo do bloco). Agora o trabalho é espalhado: o pior bloco caiu de
+  3,6 ms para 1,8 ms neste PC, com a média igual ou menor.
+- **Buraco no som ao religar o keylock.** Ligar o keylock, passar o pitch pelo zero com o keylock
+  ligado, soltar o jog depois de um scratch ou terminar um brake fazia o volume cair a -20 dB por
+  alguns milissegundos. Agora continua sem falha.
+- **Escolher ou ligar um efeito pesava no bloco**: zerava 1,5 MB da memória do eco de uma vez
+  (pior bloco 2,6 ms → 0,1 ms). Agora zera só o que foi usado.
+- **Estalos** ao pular tocando (hot cue 3,8×, loop 42×, beat jump 42×, volta do slip), no ROLL
+  (27×) e no FLANGER (17×), e no CUE do fone (12×): agora todos ≤ 1,6× o normal da música
+  (cruzamento de 6 ms no salto, como o Mixxx; ROLL e FLANGER sem degrau; CUE do fone com rampa).
+  Filtro: girar rápido não estala (1,6×).
+
+### Novo (testes do som)
+- `sem_estalos_nos_efeitos_e_comandos`, `sem_rajadas_no_bloco`, `master_no_maximo_nao_distorce`,
+  `keylock_liga_sem_buraco`; diagnósticos `caca_estalos`, `picos_por_bloco`,
+  `medir_distorcao_master` e `sessao_longa_de_mixagem` (DJ robô mixando por N minutos com a
+  tela travando: conta estalos, blocos lentos e o limitador).
+
 ### Novo
 - **Copiar registros para o pendrive** (aba FUNÇÕES): leva para `DJOS-registros/<data e hora>`
   no pendrive o registro do programa, da temperatura, do sistema (últimos 4 boots), a

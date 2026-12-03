@@ -32,9 +32,14 @@ pub struct Engine {
     snap: SharedSnap,
     xf: Smooth,
     master: Smooth,
+    /// Posição do botão MASTER e o modo de reforço (+6 dB), para recalcular o ganho.
+    master_v: f32,
+    master_reforco: bool,
     hp: Smooth,
     hp_mix: Smooth,
     lim_master: Limiter,
+    /// Quanto de cada deck vai para o CUE do fone (sobe e desce em ~10 ms ao apertar o CUE).
+    pfl_g: [Smooth; NUM_DECKS],
     lim_phones: Limiter,
     voices: Vec<Voice>,
     pre: [[[f32; 2]; BLOCK]; NUM_DECKS],
@@ -72,11 +77,16 @@ fn xf_gains(x: f32, curve: u8) -> (f32, f32) {
     }
 }
 
-/// Botão MASTER: 0 dB (o volume da música) no meio e +6 dB no máximo; a metade de baixo vai do
-/// silêncio até 0 dB (-12 dB em 1/4), para ela também servir.
-pub fn master_gain(v: f32) -> f32 {
+/// Botão MASTER. Normal: 0 dB (a música como ela é) no máximo, linear no volume: -6 dB no meio,
+/// -12 dB em 1/4. Como no VirtualDJ, o máximo não empurra o som contra o limitador: antes o
+/// máximo somava +6 dB e o limitador espremia a música (distorção ao subir o master).
+/// `reforco` (CONFIG → ÁUDIO, desligado de fábrica) volta o modo antigo: 0 dB no meio, +6 dB
+/// no máximo.
+pub fn master_gain(v: f32, reforco: bool) -> f32 {
     let v = v.clamp(0.0, 1.0);
-    if v < 0.5 {
+    if !reforco {
+        v
+    } else if v < 0.5 {
         (v / 0.5).powi(2)
     } else {
         1.0 + (v - 0.5) / 0.5 * (dsp::db(6.0) - 1.0)
@@ -137,9 +147,12 @@ impl Engine {
             snap,
             xf: Smooth::new(0.5, 0.002),
             master: Smooth::new(0.98, 0.002),
+            master_v: 0.98,
+            master_reforco: false,
             hp: Smooth::new(0.72, 0.002),
             hp_mix: Smooth::new(0.0, 0.002),
             lim_master: Limiter::new(fs),
+            pfl_g: [Smooth::new(0.0, 0.002); NUM_DECKS],
             lim_phones: Limiter::new(fs),
             voices: (0..SAMPLER_SLOTS).map(|_| Voice { track: None, pos: 0.0, playing: false }).collect(),
             pre: [[[0.0; 2]; BLOCK]; NUM_DECKS],
@@ -268,7 +281,14 @@ impl Engine {
             Cmd::Fader { deck, v } if ok(deck) => self.decks[deck].set_fader(v),
             Cmd::Pfl { deck, on } if ok(deck) => self.decks[deck].pfl = on,
             Cmd::Crossfader(v) => self.xf.set(v.clamp(0.0, 1.0)),
-            Cmd::MasterLevel(v) => self.master.set(master_gain(v)),
+            Cmd::MasterLevel(v) => {
+                self.master_v = v;
+                self.master.set(master_gain(v, self.master_reforco));
+            }
+            Cmd::MasterBoost(on) => {
+                self.master_reforco = on;
+                self.master.set(master_gain(self.master_v, on));
+            }
             Cmd::HeadphoneLevel(v) => self.hp.set(v * v * 2.0),
             Cmd::HeadphoneMix(v) => self.hp_mix.set(v.clamp(0.0, 1.0)),
             Cmd::FxKind { deck, slot, kind } if ok(deck) => {
@@ -426,6 +446,9 @@ impl Engine {
             let dj_playing = self.decks.iter().any(|d| d.playing && d.fader_v > 0.05);
             let sp_target = if self.ambient_duck && dj_playing { 0.0 } else { self.ambient_vol };
             let any_cue = self.decks.iter().any(|d| d.pfl);
+            for d in 0..NUM_DECKS {
+                self.pfl_g[d].set(if self.decks[d].pfl { 1.0 } else { 0.0 });
+            }
             self.ambient_gain.set(sp_target);
             for i in 0..n {
                 let (ga, gb) = xf_gains(self.xf.next(), self.xf_curve);
@@ -440,10 +463,11 @@ impl Engine {
                     let p = self.post[d][i];
                     m[0] += p[0] * g;
                     m[1] += p[1] * g;
-                    if self.decks[d].pfl {
+                    let pg = self.pfl_g[d].next();
+                    if pg > 1e-5 {
                         let q = self.pre[d][i];
-                        c[0] += q[0];
-                        c[1] += q[1];
+                        c[0] += q[0] * pg;
+                        c[1] += q[1] * pg;
                     }
                 }
                 for v in self.voices.iter_mut() {

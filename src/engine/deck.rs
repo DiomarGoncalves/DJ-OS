@@ -73,6 +73,14 @@ pub struct Deck {
     /// Passo e volume do bloco anterior (o próximo bloco vai de um ao outro, sem degrau).
     last_step: f64,
     last_gain: f32,
+    /// Salto de posição (hot cue, beat jump, loop, roll, slip): por alguns milissegundos o som de
+    /// onde a música estava continua e cruza com o do lugar novo, como no Mixxx (sem estalo).
+    xf_de: f64,
+    xf_rest: u32,
+    xf_len: u32,
+    /// Onde a música estaria no começo do próximo bloco se nada mudasse a posição (e de qual
+    /// música): diferente disso, um comando pulou e o bloco começa cruzando.
+    prox_pos: Option<(f64, u64)>,
     bend: f64,
     bend_ticks: f64,
     // canal do mixer
@@ -87,7 +95,13 @@ pub struct Deck {
     /// Curva do fader de canal: 0 lenta, 1 normal, 2 rápida.
     pub fader_curve: u8,
     pub filter_v: f32,
+    /// Posição do filtro que vale agora: anda até `filter_v` em ~20 ms (o knob girado rápido ou
+    /// pulando de um lado ao outro não estala).
+    filt_vs: f32,
     filt_amt: Smooth,
+    /// Quanto do filtro de grave (passa-baixa) e de agudo (passa-alta) entra: ao passar de um
+    /// lado para o outro, um sai enquanto o outro entra (sem degrau).
+    filt_amt_hp: Smooth,
     filt_lp: StereoBiquad,
     filt_hp: StereoBiquad,
     fader: Smooth,
@@ -182,6 +196,10 @@ impl Deck {
             scr_err: 0.0,
             last_step: 0.0,
             last_gain: 0.0,
+            xf_de: 0.0,
+            xf_rest: 0,
+            xf_len: (0.006 * f as f64) as u32,
+            prox_pos: None,
             bend: 0.0,
             bend_ticks: 0.0,
             trim: Smooth::new(1.0, 0.002),
@@ -192,7 +210,9 @@ impl Deck {
             eq_iso: true,
             fader_curve: 1,
             filter_v: 0.5,
+            filt_vs: 0.5,
             filt_amt: Smooth::new(0.0, 0.003),
+            filt_amt_hp: Smooth::new(0.0, 0.003),
             filt_lp: StereoBiquad::default(),
             filt_hp: StereoBiquad::default(),
             fader: Smooth::new(1.0, 0.002),
@@ -743,11 +763,20 @@ impl Deck {
         self.set_fader(self.fader_v);
     }
 
-    fn update_filter(&mut self) {
+    fn update_filter(&mut self, n: usize) {
         let fs = self.fs as f32;
-        let v = self.filter_v;
+        let k = 1.0 - (-(n as f32) / (0.02 * fs)).exp();
+        let antes = self.filt_vs;
+        self.filt_vs += (self.filter_v - self.filt_vs) * k;
+        if (self.filt_vs - self.filter_v).abs() < 1e-4 {
+            self.filt_vs = self.filter_v;
+        }
+        let v = self.filt_vs;
+        let _ = antes;
         let d = (v - 0.5).abs();
-        self.filt_amt.set(((d - 0.01) / 0.04).clamp(0.0, 1.0));
+        let a = ((d - 0.01) / 0.04).clamp(0.0, 1.0);
+        self.filt_amt.set(if v < 0.5 { a } else { 0.0 });
+        self.filt_amt_hp.set(if v < 0.5 { 0.0 } else { a });
         if v < 0.5 {
             let fc = 20000.0 * 0.006f32.powf(1.0 - v / 0.5);
             self.filt_lp.set(Coefs::lowpass(fs, fc, 1.2));
@@ -760,7 +789,7 @@ impl Deck {
     /// Gera `pre.len()` frames: `pre` antes do fader (vai para o fone), `post` depois.
     pub fn render(&mut self, pre: &mut [[f32; 2]], post: &mut [[f32; 2]]) {
         let n = pre.len();
-        self.update_filter();
+        self.update_filter(n);
         let Some(t) = self.track.clone() else {
             pre.iter_mut().for_each(|s| *s = [0.0; 2]);
             post.iter_mut().for_each(|s| *s = [0.0; 2]);
@@ -781,7 +810,6 @@ impl Deck {
             } else if !self.scratching && !self.loop_on && !self.reverse {
                 self.slip_pos = None;
                 self.pos = sp.min(t.frames as f64);
-                self.last_gain = 0.0; // entra num fade curto, sem estalo
             }
         }
 
@@ -863,6 +891,14 @@ impl Deck {
         let mut ctx = FxCtx { beat_len: (self.beat_len() / nominal_out) as f32, beat_pos: 0.0 };
         let end = t.frames as f64;
         let mut peak = 0.0f32;
+        // Um comando mudou a posição desde o bloco anterior (hot cue, beat jump, cue, slip...):
+        // cruza do lugar antigo para o novo. No scratch a posição anda com a mão (não cruza).
+        if let Some((p, g)) = self.prox_pos {
+            if g == t.gen && self.playing && !self.scratching && (self.pos - p).abs() > 2.0 {
+                self.xf_de = p;
+                self.xf_rest = self.xf_len;
+            }
+        }
 
         for i in 0..n {
             let frac = (i + 1) as f64 / n as f64;
@@ -871,14 +907,14 @@ impl Deck {
             if self.loop_on {
                 if let (Some(a), Some(b)) = (self.loop_in, self.loop_out) {
                     if b > a && step > 0.0 && self.pos >= b {
-                        self.pos = a + (self.pos - b) % (b - a);
+                        self.comeca_salto(a + (self.pos - b) % (b - a));
                     } else if b > a && step < 0.0 && self.pos < a {
-                        self.pos = b - (a - self.pos) % (b - a);
+                        self.comeca_salto(b - (a - self.pos) % (b - a));
                     }
                 }
             }
             let (l, r) = if use_kl {
-                self.kl.next(&t, self.pos, kl_read)
+                self.kl.next(&t, self.pos, kl_read, step)
             } else if step.abs() > 1.5 {
                 // Scratch rápido: média das amostras do caminho (tira o chiado de "digital").
                 let k = (step.abs().ceil() as usize).min(8);
@@ -891,6 +927,21 @@ impl Deck {
                 (l / k as f32, r / k as f32)
             } else {
                 t.sample(self.pos)
+            };
+            // Cruzamento de um salto: o som de onde estava some enquanto o do lugar novo entra.
+            // (Com keylock os grãos já se sobrepõem e cruzam sozinhos.)
+            let (l, r) = if self.xf_rest > 0 {
+                let k = self.xf_rest as f32 / self.xf_len.max(1) as f32;
+                self.xf_rest -= 1;
+                let (a, b) = t.sample(self.xf_de);
+                self.xf_de += step;
+                if use_kl {
+                    (l, r)
+                } else {
+                    (l + (a - l) * k, r + (b - r) * k)
+                }
+            } else {
+                (l, r)
             };
             let quiet = gain0 + (gain1 - gain0) * frac as f32;
             let (l, r) = (l * quiet, r * quiet);
@@ -910,7 +961,10 @@ impl Deck {
             if let Some(roll) = &mut self.roll {
                 roll.virt += step;
                 if self.pos >= roll.start + roll.len {
-                    self.pos -= roll.len;
+                    let novo = self.pos - roll.len;
+                    self.xf_de = self.pos;
+                    self.xf_rest = self.xf_len;
+                    self.pos = novo;
                 }
             }
             if self.pos >= end && step > 0.0 {
@@ -944,6 +998,15 @@ impl Deck {
             peak = peak.max(pre[i][0].abs()).max(pre[i][1].abs());
         }
         self.peak = peak.max(self.peak * 0.85);
+        self.prox_pos = Some((self.pos, t.gen));
+    }
+
+    /// Pula para `novo` dentro do bloco (volta do loop), cruzando com o som que seguiria.
+    #[inline]
+    fn comeca_salto(&mut self, novo: f64) {
+        self.xf_de = self.pos;
+        self.xf_rest = self.xf_len;
+        self.pos = novo;
     }
 
     /// EQ, filtro e fader do canal: devolve (antes do fader, para o fone; depois do fader).
@@ -961,10 +1024,23 @@ impl Deck {
             y[c] = lo[c] * gl + mid * gm + hi[c] * gh;
         }
 
+        // Passa-baixa e passa-alta em sequência, cada um com a sua quantidade; parado (sem
+        // quantidade) o filtro esquece o que tinha, para entrar limpo da próxima vez.
         let amt = self.filt_amt.next();
         if amt > 1e-4 {
-            let f = if self.filter_v < 0.5 { self.filt_lp.process(y) } else { self.filt_hp.process(y) };
+            let f = self.filt_lp.process(y);
             y = [y[0] + (f[0] - y[0]) * amt, y[1] + (f[1] - y[1]) * amt];
+        } else if amt > 0.0 {
+            self.filt_amt.cur = 0.0;
+            self.filt_lp.reset();
+        }
+        let amt = self.filt_amt_hp.next();
+        if amt > 1e-4 {
+            let f = self.filt_hp.process(y);
+            y = [y[0] + (f[0] - y[0]) * amt, y[1] + (f[1] - y[1]) * amt];
+        } else if amt > 0.0 {
+            self.filt_amt_hp.cur = 0.0;
+            self.filt_hp.reset();
         }
 
         let fg = self.fader.next();
@@ -974,7 +1050,7 @@ impl Deck {
     /// Entrada ao vivo (celular por Bluetooth) no lugar da música: passa por trim, efeito, EQ,
     /// filtro e fader. `beat_len` (amostras por batida) vem da música que está tocando.
     pub fn render_live(&mut self, input: &[[f32; 2]], pre: &mut [[f32; 2]], post: &mut [[f32; 2]], beat_len: f32) {
-        self.update_filter();
+        self.update_filter(input.len());
         let fx_on = self.fx.iter().any(|f| f.sounding());
         let mut ctx = FxCtx { beat_len, beat_pos: self.live_beat };
         let mut peak = 0.0f32;
