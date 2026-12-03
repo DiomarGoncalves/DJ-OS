@@ -43,18 +43,19 @@ registros)
     mount -o remount,rw "$drive" 2>/dev/null || falha "este pendrive não aceita gravação (ex.: o do Ventoy)"
     trap 'sync; mount -o remount,ro "$drive"' EXIT
     rel="DJOS-registros/$(date +%Y-%m-%d_%H%M%S)"
-    d="$drive/$rel"
-    mkdir -p "$d" || falha "não criou a pasta no pendrive"
-    cp /home/dj/DJOS/sessao.log* /home/dj/DJOS/config.txt /dados/sistema/temperatura.log* "$d/" 2>/dev/null
-    journalctl --list-boots --no-pager >"$d/boots.txt" 2>&1
+    # "pasta", não "d": a info_maquina (pendrive.sh) usa "d" no laço dos discos e apagava o destino.
+    pasta="$drive/$rel"
+    mkdir -p "$pasta" || falha "não criou a pasta no pendrive"
+    cp /home/dj/DJOS/sessao.log* /home/dj/DJOS/config.txt /dados/sistema/temperatura.log* "$pasta/" 2>/dev/null
+    journalctl --list-boots --no-pager >"$pasta/boots.txt" 2>&1
     for b in 0 -1 -2 -3; do
-        journalctl -b "$b" --no-pager -o short-iso >"$d/sistema-boot$b.txt" 2>/dev/null || rm -f "$d/sistema-boot$b.txt"
+        journalctl -b "$b" --no-pager -o short-iso >"$pasta/sistema-boot$b.txt" 2>/dev/null || rm -f "$pasta/sistema-boot$b.txt"
     done
     # shellcheck source=/usr/local/lib/dj-os/pendrive.sh
     . /usr/local/lib/dj-os/pendrive.sh
-    info_maquina >"$d/maquina.txt" 2>&1
+    info_maquina >"$pasta/maquina.txt" 2>&1
     sync
-    [ -s "$d/maquina.txt" ] || falha "pendrive cheio ou retirado"
+    [ -s "$pasta/maquina.txt" ] || falha "pendrive cheio ou retirado"
     echo "OK $rel"
     ;;
 *) sed -n '2,9p' "$0"; exit 1 ;;

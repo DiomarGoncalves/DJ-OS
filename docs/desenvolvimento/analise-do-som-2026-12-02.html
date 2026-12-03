@@ -1,0 +1,213 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Análise do motor de som — DJ OS, 02/12/2026</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  --bg: #f6f7f8; --paper: #ffffff; --ink: #16191d; --muted: #5b636c; --line: #dde1e5;
+  --accent: #0b7a75; --bad: #b3261e; --good: #1d7a3a; --key: #eef1f3; --warn-bg: #fdf1e7;
+  --body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #111416; --paper: #181c1f; --ink: #e7eaec; --muted: #9aa3ab; --line: #2b3136;
+    --accent: #3cc2b9; --bad: #ff8a80; --good: #7bd88f; --key: #232a2f; --warn-bg: #2a211a; color-scheme: dark; }
+}
+body { background: var(--bg); color: var(--ink); font: 16px/1.55 var(--body); margin: 0; padding: 28px 16px 56px; }
+.wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 20px; }
+header h1 { font-size: 2.1rem; line-height: 1.1; margin: 0 0 6px; }
+header p { margin: 0; color: var(--muted); max-width: 70ch; }
+nav { display: flex; flex-wrap: wrap; gap: 6px; }
+nav a { text-decoration: none; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; font-weight: 600; font-size: .92rem; }
+nav a:hover { border-color: var(--accent); color: var(--accent); }
+section { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 18px 20px 20px; min-width: 0; }
+h2 { font-size: 1.45rem; margin: 0 0 6px; color: var(--accent); }
+h3 { font-size: 1.05rem; margin: 18px 0 6px; }
+p, li { max-width: 75ch; }
+table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+th, td { text-align: left; padding: 6px 8px 6px 0; border-top: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; border-top: 0; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scroll { overflow-x: auto; }
+.bad { color: var(--bad); font-weight: 600; }
+.good { color: var(--good); font-weight: 600; }
+.note { background: var(--warn-bg); border-radius: 6px; padding: 10px 14px; }
+code { background: var(--key); border-radius: 3px; padding: 1px 4px; font-size: .9em; }
+.chain { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: .92rem; }
+.chain span { background: var(--key); border: 1px solid var(--line); border-radius: 4px; padding: 3px 7px; }
+.chain span.hot { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.chain i { color: var(--muted); font-style: normal; }
+</style>
+<div class="wrap">
+<header>
+  <h1>Análise do motor de som</h1>
+  <p>DJ OS · 02/12/2026 · commit <code>d387c9d</code>. O que causava cada problema, o que foi corrigido e como foi medido. Tudo aqui foi medido em teste automático, sem a controladora; no fim há o que só dá para conferir com a REV1 na mão.</p>
+</header>
+<nav>
+  <a href="#resumo">Resumo</a><a href="#master">Master e trim</a><a href="#estabilidade">Estabilidade</a>
+  <a href="#efeitos">Efeitos e estalos</a><a href="#sessao">Sessão longa</a><a href="#pesquisa">Pesquisa</a>
+  <a href="#controladora">Testar na REV1</a><a href="#falta">O que falta</a>
+</nav>
+
+<section id="resumo">
+  <h2>Resumo</h2>
+  <div class="scroll"><table>
+    <tr><th>Problema</th><th>Causa</th><th>Situação</th></tr>
+    <tr><td>Subir o MASTER distorce</td><td>O MASTER somava até +6 dB acima da música, e o limitador espremia o som em cada batida.</td><td class="good">Corrigido: no máximo, 0 dB</td></tr>
+    <tr><td>Cortes e estalos com keylock</td><td>O keylock fazia o trabalho em rajadas: um bloco a cada ~21 ms pesava 3× a média. No notebook velho passava do tempo do bloco.</td><td class="good">Corrigido: trabalho espalhado</td></tr>
+    <tr><td>"Falha" curta ao mexer o pitch com keylock</td><td>Toda vez que o keylock religava (pitch passando pelo zero, fim de scratch ou brake), o som caía a -20 dB por alguns ms.</td><td class="good">Corrigido</td></tr>
+    <tr><td>Estalo ao escolher ou ligar efeito</td><td>A memória do eco (1,5 MB) era zerada de uma vez só, dentro do bloco de som.</td><td class="good">Corrigido</td></tr>
+    <tr><td>Estalos em hot cue, loop, beat jump, ROLL, FLANGER e CUE do fone</td><td>Saltos de posição sem cruzamento, e degraus de volume.</td><td class="good">Corrigido: todos ≤ 1,6× o normal</td></tr>
+    <tr><td>A tela travar parar a música</td><td>Não acontece: o som roda separado e não espera a tela. Testado travando a "tela" 57 vezes.</td><td class="good">Confirmado</td></tr>
+    <tr><td>Cortes do show de sexta (cabo novo, direto no som do carro)</td><td>Ainda não dá para provar a causa sem os registros. O keylock em rajadas é um candidato forte se ele estava ligado.</td><td>Ver <a href="#falta">o que falta</a></td></tr>
+  </table></div>
+</section>
+
+<section id="master">
+  <h2>Master e trim</h2>
+  <h3>Caminho do som de cada deck até a saída</h3>
+  <div class="chain">
+    <span>música</span><i>→</i><span>TRIM (0 a +9 dB)</span><i>×</i><span>ganho automático (-12 a +3 dB, alvo -9 LUFS)</span><i>→</i>
+    <span>efeitos</span><i>→</i><span>EQ (até +6 dB)</span><i>→</i><span>FILTER</span><i>→</i><span>fader</span><i>→</i>
+    <span>crossfader (soma dos decks)</span><i>→</i><span class="hot">MASTER</span><i>→</i><span class="hot">limitador (-0,2 dBFS)</span><i>→</i><span>saída 1-2 da REV1</span>
+  </div>
+  <p>O botão MASTER da REV1 manda uma mensagem MIDI (a mesma família de mensagens da lista oficial MIDI das controladoras Pioneer de entrada, MASTER LEVEL em 14 bits). O DJ OS aplica esse volume no digital, depois da soma dos decks. A saída da placa da REV1 é posta em 100% ao abrir, então quem manda no volume é só o MASTER.</p>
+  <h3>Onde a distorção começava</h3>
+  <p>Até agora o MASTER tinha 0 dB no meio e <b>+6 dB no máximo</b>. Uma música bem masterizada já chega perto de 0 dBFS, e somar +6 dB passa do teto. Quem segura é o limitador, que abaixa o volume em cada batida e solta logo depois. Com o grave, isso modula o som e gera distorção. Medi com dois tons (50 Hz e 1 kHz, pico -1 dBFS, TRIM no meio, ganho automático desligado):</p>
+  <div class="scroll"><table>
+    <tr><th>MASTER</th><th class="n">Antes: limitador</th><th class="n">Antes: distorção</th><th class="n">Agora: limitador</th><th class="n">Agora: distorção</th></tr>
+    <tr><td>50% (meio)</td><td class="n">0 dB</td><td class="n">-137 dB</td><td class="n">0 dB</td><td class="n">-137 dB</td></tr>
+    <tr><td>75%</td><td class="n bad">-2,7 dB</td><td class="n bad">-52 dB</td><td class="n">0 dB</td><td class="n good">-138 dB</td></tr>
+    <tr><td>100% (máximo)</td><td class="n bad">-5,2 dB</td><td class="n bad">-51 dB</td><td class="n">0 dB</td><td class="n good">-138 dB</td></tr>
+  </table></div>
+  <p>Numa música de verdade (eletrofunk, com o MASTER no máximo), antes o limitador apertava em <b class="bad">93% do tempo</b>, até 4 dB. Agora aperta em <b class="good">0%</b>. Os WAVs estão em <code>~/DJOS/comparacao-master/</code>, com LEIA-ME.</p>
+  <h3>O que mudou</h3>
+  <ul>
+    <li>MASTER no máximo = <b>0 dB</b>, a música no volume dela, como no VirtualDJ. No meio fica em -6 dB e em 1/4 em -12 dB. Ele vai soar mais baixo que antes na mesma posição: o volume da festa vem do amplificador ou da mesa.</li>
+    <li>CONFIG → ÁUDIO → <b>Master com reforço</b> volta o jeito antigo (+6 dB). Vem desligado.</li>
+    <li>Dois decks no alto ao mesmo tempo ainda podem passar do teto (a soma é até +6 dB). Aí o limitador trabalha, como no VirtualDJ. Na sessão longa simulada isso foi 0,04% do tempo, no máximo 1,2 dB.</li>
+  </ul>
+  <h3>O TRIM</h3>
+  <p>O TRIM sobe até +9 dB e o EQ até +6 dB antes do master. Com tudo no alto, o deck sozinho já passa do teto e o limitador trabalha, o mesmo que acontecia no VirtualDJ com o trim exagerado. Regra prática: o medidor do canal não deve ficar no vermelho.</p>
+</section>
+
+<section id="estabilidade">
+  <h2>Estabilidade: tela, leitura das músicas, cortes</h2>
+  <h3>A tela travar não para o som</h3>
+  <p>O som roda numa linha própria, com prioridade de tempo real. Ele recebe os comandos por uma fila sem trava e publica o estado para a tela só "se der" (<code>try_lock</code>): se a tela estiver travada segurando o estado, o som pula a publicação e continua. Na sessão longa, outra linha imitou a tela travada: segurou esse estado por 200 ms, 57 vezes em 10 minutos. O som não atrasou nenhum bloco por isso.</p>
+  <h3>O keylock fazia o trabalho em rajadas</h3>
+  <p>O keylock (WSOLA: toca pedaços de ~43 ms e procura o melhor encaixe entre eles) fazia toda a busca, 257 posições × 128 pontos, numa amostra só a cada 1024. A média ficava baixa, mas o bloco onde a busca caía nos dois decks pesava 3× (bloco de 512) a 12× (bloco de 128) a média. O teste de desempenho só olhava a média, então isso passava despercebido.</p>
+  <div class="scroll"><table>
+    <tr><th>Pior bloco (processador, neste PC)</th><th class="n">Antes</th><th class="n">Agora</th></tr>
+    <tr><td>Keylock com pitch, bloco de 128 (2,7 ms)</td><td class="n bad">3,27 ms (123% do bloco)</td><td class="n good">0,42 ms (16%)</td></tr>
+    <tr><td>Keylock com pitch, bloco de 512 (10,7 ms)</td><td class="n">3,64 ms (34%)</td><td class="n good">1,76 ms (17%)</td></tr>
+    <tr><td>Escolher e ligar efeito, bloco de 128</td><td class="n bad">2,57 ms (96%)</td><td class="n good">0,32 ms (12%)</td></tr>
+  </table></div>
+  <p>O notebook do aparelho (i5-2430M) é umas 3 a 5× mais lento que este PC. Um pico de 3,6 ms aqui vira 11 a 18 ms lá, mais que os 10,7 ms do bloco padrão de 512: o som atrasa e estala ou corta. Agora a busca anda aos poucos durante o pedaço anterior e a saída é montada amostra a amostra. É o mesmo cálculo, a mesma qualidade e a mesma média, sem pico.</p>
+  <h3>Buraco no som ao religar o keylock</h3>
+  <p>Toda vez que o keylock recomeçava, o primeiro pedaço subia do silêncio. Medido: o volume caía de 0,30 para <b class="bad">0,031</b> (-20 dB) por alguns milissegundos. Isso acontecia:</p>
+  <ul>
+    <li>ao ligar o KEYLOCK tocando;</li>
+    <li>toda vez que o pitch passava pelo zero com o keylock ligado (ajuste fino de batida);</li>
+    <li>ao soltar o jog depois de um scratch;</li>
+    <li>no fim de um brake.</li>
+  </ul>
+  <p>Agora o primeiro pedaço continua exatamente de onde o som está: <span class="good">sem queda</span> (teste <code>keylock_liga_sem_buraco</code>).</p>
+  <h3>Outras coisas olhadas</h3>
+  <ul>
+    <li><b>Leitura das músicas:</b> a música é lida e decodificada fora da linha do som. O motor só recebe a música pronta, e a música velha é jogada fora também fora da linha do som.</li>
+    <li><b>Consulta do PipeWire a cada 3 s</b> (<code>pw-dump</code>, para ver se a REV1 continua ligada): 10–20 ms de processador a cada 3 s, menos de 1%, fora da linha do som. Não é problema.</li>
+    <li><b>Números denormais</b> (o poco do show de 13/11): continuam desligados no motor, e o teste <code>som_aguenta_o_show</code> confere.</li>
+  </ul>
+</section>
+
+<section id="efeitos">
+  <h2>Efeitos e estalos</h2>
+  <p>Teste: os dois decks tocando uma música "lisa" (sem estalo nenhum). Cada efeito é ligado, desligado, tem a força girada e a divisão de batida trocada cinco vezes, com bloco pequeno (64), para os comandos caírem no meio do som. A medida é o maior salto entre duas amostras seguidas, comparado com o salto normal da música (1,0× = nenhum estalo).</p>
+  <div class="scroll"><table>
+    <tr><th>Situação</th><th class="n">Antes</th><th class="n">Agora</th><th>O que era</th></tr>
+    <tr><td>Hot cue tocando</td><td class="n bad">3,8×</td><td class="n good">1,0×</td><td rowspan="3">Pulo de posição seco. Agora cruza 6 ms do lugar velho para o novo (o Mixxx faz igual).</td></tr>
+    <tr><td>Loop (volta do fim para o começo)</td><td class="n bad">41,6×</td><td class="n good">1,0×</td></tr>
+    <tr><td>Beat jump</td><td class="n bad">42,2×</td><td class="n good">1,0×</td></tr>
+    <tr><td>ROLL</td><td class="n bad">26,9×</td><td class="n good">1,0×</td><td>Trocar a divisão encurtava o pedaço na hora, e a emenda andava uma amostra a cada volta. Agora só encurta na emenda, com rampa de 1,5 ms.</td></tr>
+    <tr><td>FLANGER</td><td class="n bad">17×</td><td class="n good">1,3×</td><td>O atraso pulava ao girar a força. Agora anda devagar.</td></tr>
+    <tr><td>CUE do fone liga/desliga</td><td class="n bad">12,5×</td><td class="n good">1,0×</td><td>Entrava seco no fone. Agora com rampa de ~10 ms.</td></tr>
+    <tr><td>Filtro girado rápido (300 ms)</td><td class="n">—</td><td class="n good">1,6×</td><td>Agora com rampa. Pular de um extremo ao outro num instante (a mão não faz isso) ficou em 12×, antes 25×.</td></tr>
+    <tr><td>Echo, PingPong, Reverb, Phaser, Wahwah, Cut, Brake, Backspin, EQ, crossfader, keylock</td><td class="n">≤ 1,8×</td><td class="n good">≤ 1,8×</td><td>Já estavam bons.</td></tr>
+    <tr><td>Noise e Crush</td><td class="n">56× / 9,7×</td><td class="n">igual</td><td>Ásperos de propósito: o salto é o próprio efeito.</td></tr>
+  </table></div>
+  <p>O efeito entra e sai em rampa e o som seco continua por baixo: nenhuma situação perdeu o som. O volume só muda o tanto que o próprio efeito soma (o eco, por exemplo, soma as repetições).</p>
+  <p>Isso agora é teste automático (<code>sem_estalos_nos_efeitos_e_comandos</code>): se alguma mudança futura voltar a estalar acima de 2,5×, o teste falha antes do firmware.</p>
+</section>
+
+<section id="sessao">
+  <h2>Sessão longa simulada</h2>
+  <p>Um "DJ robô" mixou 10 minutos (15 transições) com os dois decks. Em cada transição ele fez tudo isto, enquanto outra linha travava a "tela" 200 ms a cada ~0,5 s:</p>
+  <ul>
+    <li>carrega no deck de fora e toca no fone;</li>
+    <li>pitch aleatório e keylock sorteado;</li>
+    <li>hot cue fora do ar;</li>
+    <li>sobe o fader, leva o crossfader ao meio e corta o grave;</li>
+    <li>efeito sorteado com a força girada, e desce o filtro;</li>
+    <li>passa o crossfader e para o deck que saiu;</li>
+    <li>loop, beat jump e efeito no ar.</li>
+  </ul>
+  <p>MASTER no máximo e bloco pequeno (128 = 2,7 ms), para ser exigente.</p>
+  <div class="scroll"><table>
+    <tr><th>Medida</th><th class="n">Antes (4 min)</th><th class="n">Agora (10 min)</th></tr>
+    <tr><td>Blocos em que o motor passou do tempo do bloco</td><td class="n bad">373</td><td class="n good">0</td></tr>
+    <tr><td>Blocos acima da metade do tempo</td><td class="n bad">1.868</td><td class="n good">0</td></tr>
+    <tr><td>Pior bloco</td><td class="n bad">3,44 ms</td><td class="n good">0,57 ms</td></tr>
+    <tr><td>Estalos</td><td class="n">0</td><td class="n">1 (BACKSPIN ao ligar: a virada do som é o próprio efeito)</td></tr>
+    <tr><td>Limitador apertando mais de 0,5 dB</td><td class="n">0%</td><td class="n">0,04% (máx. 1,2 dB, dois decks somando)</td></tr>
+    <tr><td>Números inválidos (NaN)</td><td class="n">não</td><td class="n">não</td></tr>
+  </table></div>
+  <p>Imitando o notebook velho (<code>ferramentas/lento.sh</code>), o trabalho do motor continuou abaixo da metade do bloco. O relógio de parede teve pausas, mas elas vêm do próprio jeito de imitar: ele dá ao teste 30% de um núcleo, aos pedaços. No aparelho o som tem prioridade de tempo real e bloco de 512.</p>
+  <p class="note">Os tempos de hoje foram medidos com este PC ocupado com outros programas, então estão mais altos que a referência de novembro. Antes e depois foram medidos alternados, nas mesmas condições: a média de cada situação ficou igual dentro do ruído, e só o pior bloco caiu.</p>
+</section>
+
+<section id="pesquisa">
+  <h2>Pesquisa: o que os outros fazem e como se aplica aqui</h2>
+  <div class="scroll"><table>
+    <tr><th>Fonte</th><th>O que diz</th><th>Como usei</th></tr>
+    <tr><td><a href="https://virtualdj.com/wiki/VDJ8%20Limiter.html">VirtualDJ wiki: Limiter</a>; <a href="https://www.virtualdj.com/manuals/vdj2020/interface/mixer/master.html">manual: Master</a>; <a href="https://virtualdj.com/forums/251552/VirtualDJ_Technical_Support/Set_Headroom_between_-3db_to_-6db%3F.html">fórum: headroom</a></td><td>O VirtualDJ tem um limitador sempre ligado que só age acima de 0 dB, e o master no máximo é 0 dB: a folga vem de cima, não de um reforço.</td><td>MASTER no máximo = 0 dB. Reforço só como opção.</td></tr>
+    <tr><td><a href="https://www.djuced.com/kb/master-headroom-and-limiter-explained/">DJUCED: master headroom e limiter</a></td><td>Deixar folga (headroom) no master e usar o limitador só como proteção, não como volume.</td><td>Mesmo princípio: o limitador só segura a soma de dois decks.</td></tr>
+    <tr><td><a href="https://bugs.launchpad.net/bugs/1406928">Mixxx, bug 1406928</a></td><td>No Mixxx também houve distorção por falta de folga entre o ganho e o master.</td><td>Confirma que o problema é comum e que a saída é não somar ganho depois da soma.</td></tr>
+    <tr><td><a href="http://www.rossbencina.com/code/real-time-audio-programming-101-time-waits-for-nothing">Ross Bencina: Real-time audio programming 101</a></td><td>A linha do som não pode esperar travas, alocar memória nem fazer trabalho de duração imprevisível. O que conta é o <i>pior</i> bloco, não a média.</td><td>Foi o que achou o keylock e o zerar do eco: média baixa, pior bloco alto. O teste novo <code>sem_rajadas_no_bloco</code> olha o pior bloco.</td></tr>
+    <tr><td><a href="https://manpages.ubuntu.com/manpages/noble/man7/libpipewire-module-rt.7.html">PipeWire: módulo rt</a></td><td>Como o PipeWire dá prioridade de tempo real às linhas de som.</td><td>O registro já anota se o som abriu com prioridade de tempo real.</td></tr>
+    <tr><td><a href="https://gitlab.freedesktop.org/pipewire/pipewire/-/issues/1340">PipeWire, issue 1340</a></td><td>Atrasos (xruns) quando a taxa da placa não é 48 kHz e o PipeWire precisa converter.</td><td>O DJ OS já roda em 48 kHz. Vale conferir no registro a taxa da REV1.</td></tr>
+    <tr><td>Código do Mixxx (relatórios do Codex em <code>~/DJOS/referencias</code>)</td><td>O Mixxx desliga os denormais, cruza o som ao pular de posição e toca silêncio com rampa se a música ainda não carregou.</td><td>O cruzamento de 6 ms nos saltos veio daí. Os denormais já estavam desligados.</td></tr>
+    <tr><td><a href="https://support.serato.com/hc/en-us/articles/10173701209103">Serato: DDJ-REV1</a>; <a href="https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-sb3/ddj-sb3_midi_message_list_e2.pdf">lista MIDI da DDJ-SB3</a></td><td>Como a família de controladoras manda o MASTER LEVEL por MIDI (14 bits).</td><td>Confirma que o MASTER é aplicado pelo programa, como no DJ OS.</td></tr>
+  </table></div>
+  <p>Do VirtualDJ usei só o manual, a wiki e o fórum públicos: nada do programa em si.</p>
+</section>
+
+<section id="controladora">
+  <h2>Para testar com a REV1 na mão</h2>
+  <p>Isto aqui só dá para conferir no aparelho, com o firmware novo:</p>
+  <div class="scroll"><table>
+    <tr><th>Teste</th><th>Como fazer</th><th>O que observar</th></tr>
+    <tr><td>MASTER no máximo</td><td>Uma música alta, TRIM no meio, fader e crossfader abertos. Suba o MASTER até o fim. Volume do amplificador num nível normal.</td><td>Não deve distorcer nem "esmagar". O aviso de limitador na tela não deve acender com uma música só. Vai soar mais baixo que antes na mesma posição: compense no amplificador.</td></tr>
+    <tr><td>Comparar com o modo antigo</td><td>CONFIG → ÁUDIO → Master com reforço: LIGADO, e repita.</td><td>Deve voltar o som apertado no alto. Depois desligue de novo.</td></tr>
+    <tr><td>MASTER é só digital?</td><td>Toque uma música e gire o MASTER devagar do zero ao máximo.</td><td>O volume deve subir suave até o fim, sem pular. Se no zero ainda sair som, a REV1 tem também um volume próprio: me conte.</td></tr>
+    <tr><td>Keylock</td><td>KEYLOCK ligado, pitch em +6%. Passe o pitch de um lado para o outro do zero várias vezes, devagar. Faça um scratch e solte.</td><td>Nenhuma falha curta no som ao passar pelo zero nem ao soltar o jog.</td></tr>
+    <tr><td>Efeitos na transição</td><td>Dois decks tocando. Ligue, desligue e troque efeitos, gire a força, troque a divisão (inclusive ROLL e FLANGER).</td><td>Nenhum estalo nem queda de volume (fora NOISE e CRUSH, que são ásperos de propósito).</td></tr>
+    <tr><td>Hot cue, loop, beat jump</td><td>Tocando no ar, pule com hot cue, faça loop de 1 batida e beat jump.</td><td>Sem "tic" no pulo.</td></tr>
+    <tr><td>Sessão longa</td><td>Toque um set de 1 h como numa festa, com keylock se você usa.</td><td>Depois, FUNÇÕES → Copiar registros para o pendrive. No registro, a linha "som:" de cada minuto mostra os atrasos (estalos), a carga média, o pior bloco e a temperatura. Me traga.</td></tr>
+  </table></div>
+</section>
+
+<section id="falta">
+  <h2>O que falta e ideias</h2>
+  <ul>
+    <li><b>Cortes do show de sexta:</b> sem os registros daquele dia não dá para dizer a causa com certeza. Candidatos, do mais provável ao menos:
+      <ul>
+        <li>keylock em rajadas, se estava ligado (corrigido);</li>
+        <li>o processador freando por calor (a caixa preta agora anota);</li>
+        <li>a saída da REV1 sumindo e voltando no USB (o registro anota "saída mudou").</li>
+      </ul>
+      O firmware novo com a caixa preta vai mostrar qual foi.</li>
+    <li><b>Acesso remoto para teste</b> (sua ideia): dá para fazer um firmware <i>de teste</i> com acesso por rede (SSH), desligado de fábrica, só com chave (sem senha) e com aviso na tela quando estiver ligado. Assim eu rodo os testes no aparelho de verdade e mando firmware pela rede. Precisa da sua decisão antes; no firmware de festa ele não vem.</li>
+    <li><b>Sem Bluetooth / sistema mais enxuto:</b> fica para depois, como você disse. A caixa preta vai mostrar quanto cada parte gasta, e aí dá para decidir com números.</li>
+  </ul>
+</section>
+</div>
