@@ -47,6 +47,12 @@ pub struct Settings {
     pub light_mode: usize,
     /// Som do celular por Bluetooth: índice em `phone::ROUTES` (0 = desligado).
     pub phone_in: usize,
+    /// Receber do celular por Bluetooth (o destino é `phone_in`). Ligado de fábrica: era o único jeito.
+    pub bt_celular: bool,
+    /// Entrada de linha/microfone do computador (nome do nó no PipeWire; vazio = desligada), com o
+    /// mesmo destino do celular.
+    pub entrada_linha: String,
+    pub entrada_linha_nome: String,
     /// Ganho automático: nivela o volume das músicas.
     pub auto_gain: bool,
     /// Master com reforço de +6 dB no máximo (modo antigo). Desligado: máximo = 0 dB.
@@ -108,6 +114,9 @@ impl Default for Settings {
             ambient_duck: true,
             light_mode: 0,
             phone_in: 0,
+            bt_celular: true,
+            entrada_linha: String::new(),
+            entrada_linha_nome: String::new(),
             auto_gain: true,
             master_reforco: false,
             master_fixo: false,
@@ -167,6 +176,9 @@ impl Settings {
                 "abaixar_ambiente" => s.ambient_duck = v == "sim",
                 "modo_leve" => s.light_mode = num(LIGHT_MODES.len()).unwrap_or(0),
                 "celular_bt" => s.phone_in = num(crate::phone::ROUTES.len()).unwrap_or(0),
+                "receber_bluetooth" => s.bt_celular = v == "sim",
+                "entrada_linha" => s.entrada_linha = v.to_string(),
+                "entrada_linha_nome" => s.entrada_linha_nome = v.to_string(),
                 "ganho_automatico" => s.auto_gain = v == "sim",
                 "master_reforco" => s.master_reforco = v == "sim",
                 "master_so_na_controladora" => s.master_fixo = v == "sim",
@@ -215,7 +227,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nreceber_bluetooth={}\nentrada_linha={}\nentrada_linha_nome={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -250,7 +262,10 @@ impl Settings {
             yn(self.play_batida),
             yn(self.mostrar_fila),
             yn(self.master_reforco),
-            yn(self.master_fixo)
+            yn(self.master_fixo),
+            yn(self.bt_celular),
+            self.entrada_linha,
+            self.entrada_linha_nome
         )
     }
 
@@ -313,6 +328,8 @@ pub enum Action {
     BtScan,
     BtPair(String, String),
     PhoneIn,
+    BtCelular,
+    EntradaLinha,
     AutoGain,
     MasterReforco,
     MasterFixo,
@@ -425,7 +442,7 @@ impl Tab {
             Tab::Audio => "ÁUDIO",
             Tab::Mixer => "MIXER",
             Tab::Bluetooth => "CAIXA BLUETOOTH",
-            Tab::Phone => "CELULAR",
+            Tab::Phone => "ENTRADA",
             Tab::Wifi => "WI-FI",
             Tab::Controller => "CONTROLADORA",
             Tab::Screen => "TELA",
@@ -586,8 +603,12 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             }
         }
         Tab::Phone => {
-            v.push(Row::Info("O DJ OS vira uma caixa de som: no celular, conecte no Bluetooth \"DJ OS\".".into()));
-            v.push(Row::Item { label: "Receber som do celular em".into(), value: crate::phone::ROUTES[s.phone_in].into(), action: Action::PhoneIn });
+            v.push(Row::Info("Som de fora (celular ou um aparelho no P2 do computador) num deck ou no master.".into()));
+            v.push(Row::Item { label: "Receber som de fora em".into(), value: crate::phone::ROUTES[s.phone_in].into(), action: Action::PhoneIn });
+            v.push(Row::Item { label: "Celular por Bluetooth (\"DJ OS\")".into(), value: if s.bt_celular { "SIM" } else { "NÃO" }.into(), action: Action::BtCelular });
+            let linha = if s.entrada_linha.is_empty() { "DESLIGADA".to_string() } else { s.entrada_linha_nome.clone() };
+            v.push(Row::Item { label: "Entrada de linha do computador".into(), value: linha, action: Action::EntradaLinha });
+            v.push(Row::Info("Linha: um player, um receptor Bluetooth ou o celular no P2 de microfone/linha. Sem atraso. Se distorcer, abaixe o volume do aparelho.".into()));
             if crate::phone::route_target(s.phone_in).is_none() && s.phone_in != 0 {
                 v.push(Row::Item { label: "Volume do celular no master".into(), value: format!("{:.0}%", AMBIENT_VOLS[s.ambient_vol] * 100.0), action: Action::AmbientVol });
                 v.push(Row::Item { label: "Abaixar quando um deck toca".into(), value: if s.ambient_duck { "SIM" } else { "NÃO" }.into(), action: Action::AmbientDuck });
@@ -950,7 +971,16 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
         Action::PhoneIn => {
             a.settings.phone_in = next(a.settings.phone_in, crate::phone::ROUTES.len());
-            a.phone_status = if a.settings.phone_in == 0 { "desligando…".into() } else { "ligando o Bluetooth…".into() };
+            a.phone_status = if a.settings.phone_in == 0 { "desligando…".into() } else { "ligando…".into() };
+        }
+        Action::BtCelular => a.settings.bt_celular = !a.settings.bt_celular,
+        Action::EntradaLinha => {
+            // Desligada → cada entrada do computador → desligada.
+            let lista: Vec<(String, String)> = std::iter::once((String::new(), String::new())).chain(crate::pw_out::entradas()).collect();
+            let i = lista.iter().position(|(n, _)| *n == a.settings.entrada_linha).unwrap_or(0);
+            let (n, nome) = lista[next(i, lista.len())].clone();
+            a.settings.entrada_linha = n;
+            a.settings.entrada_linha_nome = nome;
         }
         Action::WifiScan => {
             drop(a);
@@ -1128,6 +1158,9 @@ mod tests {
             ambient_duck: false,
             light_mode: 1,
             phone_in: 3,
+            bt_celular: false,
+            entrada_linha: "alsa_input.pci-0000_00_1b.0.analog-stereo".into(),
+            entrada_linha_nome: "Áudio interno estéreo analógico".into(),
             auto_gain: false,
             master_reforco: true,
             master_fixo: true,

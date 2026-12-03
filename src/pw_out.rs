@@ -527,6 +527,19 @@ pub fn saidas() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Entradas de som do computador (microfone/linha) para a entrada de linha: (nome do nó, nome
+/// para mostrar). Sem o celular (Bluetooth) e sem as do próprio DJ OS.
+pub fn entradas() -> Vec<(String, String)> {
+    pw_dump()
+        .iter()
+        .filter(|o| {
+            let n = prop(o, "node.name");
+            prop(o, "media.class") == "Audio/Source" && !n.starts_with("bluez") && !n.starts_with("dj-os")
+        })
+        .map(|o| (prop(o, "node.name").to_string(), [prop(o, "node.description"), prop(o, "node.nick"), prop(o, "node.name")].into_iter().find(|t| !t.is_empty()).unwrap_or("").to_string()))
+        .collect()
+}
+
 /// A saída escolhida na mão, se ela estiver ligada.
 fn find_pref_in(dump: &[serde_json::Value], pref: &str) -> Option<Sink> {
     dump.iter().find(|o| prop(o, "media.class") == "Audio/Sink" && prop(o, "node.name") == pref).map(|o| {
