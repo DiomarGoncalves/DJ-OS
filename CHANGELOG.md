@@ -7,6 +7,11 @@ para diferenciar firmwares de teste da mesma versão.
 ## [Não lançado]
 
 ### Novo (03/12)
+- **Efeitos como na REV1 de fábrica** (CONFIG → CONTROLADORA, em teste, desligado de fábrica): 3
+  efeitos por lado, como no Serato e no VirtualDJ. FX 1/2/3 escolhem quais efeitos a alavanca e o
+  LEVEL/DEPTH usam (mais de um ao mesmo tempo); SHIFT + FX 1 troca o efeito 1 (BROWSE segurando
+  FX 1/2/3 troca cada um); SHIFT + FX 2/3 muda a batida. A tela mostra os 3 efeitos de cada lado.
+  O jeito de hoje (um efeito por deck) continua igual.
 - **Entrada de linha** (CONFIG → ENTRADA, a antiga aba CELULAR). O P2 de microfone/linha do
   computador entra no deck 3, no deck 4 ou no master, como o celular, sem o atraso do Bluetooth:
   um player, um receptor Bluetooth ou o celular no cabo. O Bluetooth do celular pode ficar

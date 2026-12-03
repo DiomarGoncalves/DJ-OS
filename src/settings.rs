@@ -59,6 +59,8 @@ pub struct Settings {
     pub master_reforco: bool,
     /// MASTER só na controladora (o botão da REV1 age no aparelho; o programa manda o som cheio).
     pub master_fixo: bool,
+    /// Efeitos como no mapeamento de fábrica da REV1 (Serato/VirtualDJ): 3 por lado.
+    pub fx_rev1: bool,
     /// Onde gravar o set: índice em `record::TARGETS`.
     pub rec_target: usize,
     /// Tela principal com os 4 decks (senão, os 2 da frente).
@@ -120,6 +122,7 @@ impl Default for Settings {
             auto_gain: true,
             master_reforco: false,
             master_fixo: false,
+            fx_rev1: false,
             rec_target: 0,
             four_decks: true,
             eq_iso: true,
@@ -182,6 +185,7 @@ impl Settings {
                 "ganho_automatico" => s.auto_gain = v == "sim",
                 "master_reforco" => s.master_reforco = v == "sim",
                 "master_so_na_controladora" => s.master_fixo = v == "sim",
+                "efeitos_rev1" => s.fx_rev1 = v == "sim",
                 "gravar_em" => s.rec_target = num(crate::record::TARGETS.len()).unwrap_or(0),
                 "quatro_decks" => s.four_decks = v == "sim",
                 "eq_isolador" => s.eq_iso = v != "nao",
@@ -227,7 +231,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nreceber_bluetooth={}\nentrada_linha={}\nentrada_linha_nome={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nreceber_bluetooth={}\nentrada_linha={}\nentrada_linha_nome={}\nefeitos_rev1={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -265,7 +269,8 @@ impl Settings {
             yn(self.master_fixo),
             yn(self.bt_celular),
             self.entrada_linha,
-            self.entrada_linha_nome
+            self.entrada_linha_nome,
+            yn(self.fx_rev1)
         )
     }
 
@@ -304,6 +309,14 @@ impl Settings {
         cmd.send(Cmd::AutoGain(self.auto_gain));
         cmd.send(Cmd::MasterBoost(self.master_reforco));
         cmd.send(Cmd::MasterFixo(self.master_fixo));
+        // Fora do modo REV1 original só o primeiro efeito de cada deck é usado.
+        if !self.fx_rev1 {
+            for deck in 0..crate::shared::NUM_DECKS {
+                for slot in 1..crate::shared::FX_SLOTS {
+                    cmd.send(Cmd::FxActive { deck, slot, on: false });
+                }
+            }
+        }
         *crate::pw_out::PREFERIDA.lock() = self.saida_som.clone();
         crate::pw_out::BUFFER.store(AUDIO_BUFFERS[self.audio_buffer.min(AUDIO_BUFFERS.len() - 1)], std::sync::atomic::Ordering::Relaxed);
     }
@@ -333,6 +346,7 @@ pub enum Action {
     AutoGain,
     MasterReforco,
     MasterFixo,
+    FxRev1,
     RecTarget,
     FwSearch,
     FwInstall(std::path::PathBuf),
@@ -632,12 +646,14 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             v.push(Row::Item { label: "Trava do LOAD (deck no ar)".into(), value: if s.trava_load { "LIGADA" } else { "DESLIGADA" }.into(), action: Action::TravaLoad });
             let fim = FIM_AVISOS[s.fim_aviso.min(FIM_AVISOS.len() - 1)];
             v.push(Row::Item { label: "Aviso de fim da música".into(), value: if fim == 0 { "DESLIGADO".into() } else { format!("{fim} s ANTES") }, action: Action::FimAviso });
+            v.push(Row::Item { label: "Efeitos como na REV1 de fábrica (3 por lado)".into(), value: if s.fx_rev1 { "LIGADO" } else { "DESLIGADO" }.into(), action: Action::FxRev1 });
             v.push(Row::Item { label: "Girar o BROWSE na tela principal".into(), value: BROWSE_GIRA[s.browse_gira].into(), action: Action::BrowseGira });
             v.push(Row::Info("Segurar o BROWSE e girar: zoom da waveform. No modo zoom, o browser abre apertando o BROWSE ou SHIFT + BROWSE".into()));
             v.push(Row::Info("Slip: scratch, backspin e loop por cima da música; ao soltar, ela volta onde estaria".into()));
             v.push(Row::Info("Quantize: cue, hot cue e loop caem na batida; pular para um hot cue tocando não perde a fase".into()));
             v.push(Row::Info("Play na batida: dar PLAY com o outro deck tocando já entra na batida dele (anda até meia batida)".into()));
             v.push(Row::Info("Trava do LOAD: com o deck tocando no ar, o LOAD não troca a música (pare o deck, ou feche o fader ou o crossfader dele)".into()));
+            v.push(Row::Info("Efeitos da REV1 de fábrica: FX 1/2/3 escolhem os efeitos que a alavanca e o LEVEL/DEPTH usam (pode ser mais de um); SHIFT + FX 1 troca o efeito 1 (BROWSE segurando FX 1/2/3 troca cada um); SHIFT + FX 2/3 muda a batida".into()));
             let left = crate::midi::log_left();
             let value = if left > 0 { format!("GRAVANDO ({}:{:02})", left / 60, left % 60) } else { "DESLIGADO".into() };
             v.push(Row::Item { label: "Registrar os botões (diagnóstico, 5 min)".into(), value, action: Action::MidiLog });
@@ -968,6 +984,7 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
         Action::AutoGain => a.settings.auto_gain = !a.settings.auto_gain,
         Action::MasterReforco => a.settings.master_reforco = !a.settings.master_reforco,
         Action::MasterFixo => a.settings.master_fixo = !a.settings.master_fixo,
+        Action::FxRev1 => a.settings.fx_rev1 = !a.settings.fx_rev1,
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
         Action::PhoneIn => {
             a.settings.phone_in = next(a.settings.phone_in, crate::phone::ROUTES.len());
@@ -1164,6 +1181,7 @@ mod tests {
             auto_gain: false,
             master_reforco: true,
             master_fixo: true,
+            fx_rev1: true,
             rec_target: 2,
             four_decks: true,
             eq_iso: false,

@@ -9,7 +9,7 @@
 
 use crate::app::{Loader, PadMode, SharedApp};
 use crate::engine::fx::{beats_label, step_beats};
-use crate::shared::{Cmd, CmdTx, SharedSnap, Snapshot, NUM_DECKS};
+use crate::shared::{Cmd, CmdTx, SharedSnap, Snapshot, FX_SLOTS, NUM_DECKS};
 use std::time::{Duration, Instant};
 
 pub const AUTOLOOP_PADS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
@@ -40,6 +40,9 @@ pub struct Rev1 {
     tracking: [bool; NUM_DECKS],
     went_back: [bool; NUM_DECKS],
     last_load: [Option<Instant>; NUM_DECKS],
+    /// Última posição do LEVEL/DEPTH de cada lado (modo REV1 original: vale para o efeito que
+    /// for escolhido depois).
+    fx_knob: [f32; 2],
     pub debug: bool,
 }
 
@@ -89,6 +92,7 @@ impl Rev1 {
             tracking: [false; NUM_DECKS],
             went_back: [false; NUM_DECKS],
             last_load: [None; NUM_DECKS],
+            fx_knob: [0.6; 2],
             debug: std::env::var_os("DJOS_MIDI_DEBUG").is_some(),
         }
     }
@@ -442,6 +446,9 @@ impl Rev1 {
     /// Botões de efeito de um lado (FX1 = canal MIDI 5, esquerda; FX2 = canal 6, direita).
     /// Um efeito por deck: FX 1 troca o efeito, FX 2/3 mudam a batida, a alavanca liga.
     fn fx_note(&mut self, u: usize, note: u8, down: bool) {
+        if self.app.lock().settings.fx_rev1 {
+            return self.fx_note_rev1(u, note, down);
+        }
         let d = self.fx_deck(u);
         match note {
             // Alavanca. O controlador manda 0x47-0x49 quando um botão FX está aceso e 0x50/0x66
@@ -461,29 +468,102 @@ impl Rev1 {
         }
     }
 
+    /// Modo REV1 original (mapeamento de fábrica, como no Serato/VirtualDJ): 3 efeitos por lado.
+    /// FX 1/2/3 escolhem quais efeitos a alavanca e o LEVEL/DEPTH usam (mais de um ao mesmo
+    /// tempo); SHIFT + FX 1 troca o tipo do efeito 1; SHIFT + FX 2 / FX 3 mudam a batida.
+    fn fx_note_rev1(&mut self, u: usize, note: u8, down: bool) {
+        let d = self.fx_deck(u);
+        match note {
+            // Alavanca: liga os efeitos escolhidos; ao voltar ao centro desliga todos.
+            0x50 | 0x66 | 0x47..=0x49 => {
+                let sel = {
+                    let mut a = self.app.lock();
+                    a.fx_lever[u] = down;
+                    if down && !a.fx_sel[u].contains(&true) {
+                        a.toast("Escolha um efeito: aperte FX 1, FX 2 ou FX 3".to_string());
+                    }
+                    a.fx_sel[u]
+                };
+                for (slot, &on) in sel.iter().enumerate() {
+                    if !down || on {
+                        self.send(Cmd::FxActive { deck: d, slot, on: down && on });
+                    }
+                }
+            }
+            // FX 1/2/3: escolhe ou tira o efeito. Com a alavanca ligada, ele entra ou sai na hora.
+            0x70..=0x72 if down => {
+                let slot = (note - 0x70) as usize;
+                let (on, lever) = {
+                    let mut a = self.app.lock();
+                    a.fx_sel[u][slot] = !a.fx_sel[u][slot];
+                    (a.fx_sel[u][slot], a.fx_lever[u])
+                };
+                if on {
+                    self.send(Cmd::FxLevel { deck: d, slot, v: self.fx_knob[u] });
+                }
+                if lever || !on {
+                    self.send(Cmd::FxActive { deck: d, slot, on: on && lever });
+                }
+            }
+            // SHIFT + FX 1: próximo tipo de efeito no efeito 1 (entra depois de 1 s sem clicar).
+            0x63 if down => self.pick_fx_slot(u, 0, 1),
+            // SHIFT + FX 2 / FX 3: batida menor / maior, a mesma nos três efeitos do lado.
+            0x06 | 0x07 if down => {
+                let dir = if note == 0x06 { -1 } else { 1 };
+                let fx = self.snap().decks[d].fx;
+                let sel = self.app.lock().fx_sel[u];
+                let base = (0..FX_SLOTS).find(|&i| sel[i]).unwrap_or(0);
+                let beats = step_beats(fx[base].beats, dir);
+                for slot in 0..FX_SLOTS {
+                    self.send(Cmd::FxBeats { deck: d, slot, beats });
+                }
+                self.app.lock().toast(format!("Deck {} · batida dos efeitos {}", d + 1, beats_label(beats)));
+            }
+            _ => {}
+        }
+    }
+
     /// Avança a lista de efeitos mostrada na tela; o efeito só muda no deck depois de uma pausa.
     fn pick_next_fx(&mut self, u: usize, dir: i32) {
+        self.pick_fx_slot(u, 0, dir);
+    }
+
+    fn pick_fx_slot(&mut self, u: usize, slot: usize, dir: i32) {
         let d = self.fx_deck(u);
-        let current = self.snap().decks[d].fx[0].kind;
+        let current = self.snap().decks[d].fx[slot].kind;
         let mut a = self.app.lock();
-        let shown = a.fx_pick[u].map_or(current, |(k, _)| k);
+        // Trocou de efeito no meio da escolha: começa do tipo atual do outro efeito.
+        let shown = if a.fx_pick_slot[u] == slot { a.fx_pick[u].map_or(current, |(k, _)| k) } else { current };
+        a.fx_pick_slot[u] = slot;
         a.fx_pick[u] = Some((shown.next(dir), Instant::now()));
     }
 
     fn fx_cc(&mut self, u: usize, cc: u8, v: u8) {
         let d = self.fx_deck(u);
+        let rev1 = self.app.lock().settings.fx_rev1;
         match cc {
             // Knob central LEVEL/DEPTH: força do efeito. O CC muda conforme o botão FX aceso.
+            // No modo REV1 original vale para todos os efeitos escolhidos.
             0x02 | 0x04 | 0x06 | 0x22 | 0x24 | 0x26 => {
                 let base = if cc >= 0x20 { cc - 0x20 } else { cc };
                 let x = self.v14(4 + u, base, cc >= 0x20, v);
-                self.send(Cmd::FxLevel { deck: d, slot: 0, v: x });
+                if rev1 {
+                    self.fx_knob[u] = x;
+                    let sel = self.app.lock().fx_sel[u];
+                    for slot in (0..FX_SLOTS).filter(|&i| sel[i]) {
+                        self.send(Cmd::FxLevel { deck: d, slot, v: x });
+                    }
+                } else {
+                    self.send(Cmd::FxLevel { deck: d, slot: 0, v: x });
+                }
             }
-            // BROWSE girado segurando um botão FX: anda pela lista de efeitos nos dois sentidos.
+            // BROWSE girado segurando um botão FX: anda pela lista de efeitos nos dois sentidos
+            // (no modo REV1 original, do efeito do botão segurado: 50-52 esquerda, 53-55 direita).
             0x50..=0x55 => {
                 let dir = enc_delta(v).signum();
                 if dir != 0 {
-                    self.pick_next_fx(u, dir);
+                    let slot = if rev1 { (cc - 0x50) as usize % FX_SLOTS } else { 0 };
+                    self.pick_fx_slot(u, slot, dir);
                 }
             }
             _ => {}
@@ -638,6 +718,19 @@ pub fn leds(app: &crate::app::AppState, snap: &Snapshot, blink: bool, out: &mut 
     }
     // Botão FX 1 fica aceso (assim o knob central e a alavanca mandam os códigos do "slot 1");
     // pisca enquanto o efeito está ligado. FX 2 e FX 3 ficam apagados.
+    if app.settings.fx_rev1 {
+        // Modo REV1 original: FX 1/2/3 acesos = escolhidos; piscam com o efeito ligado.
+        for u in 0..2 {
+            let st = 0x94 + u as u8;
+            let fx = &snap.decks[app.side[u]].fx;
+            for (i, (n, ns)) in [(0x70, 0x63), (0x71, 0x06), (0x72, 0x07)].into_iter().enumerate() {
+                let v = b(app.fx_sel[u][i] && (!fx[i].active || blink));
+                out.push((st, n, v));
+                out.push((st, ns, v));
+            }
+        }
+        return;
+    }
     for u in 0..2 {
         let st = 0x94 + u as u8;
         let f = &snap.decks[app.side[u]].fx[0];

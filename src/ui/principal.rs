@@ -188,10 +188,13 @@ impl DjOsApp {
         side: [usize; 2],
         tracks: &[Option<Arc<Track>>],
         loading: &[Option<String>],
-        fx_pick: [Option<FxKind>; 2],
+        fx_pick: [Option<(usize, FxKind)>; 2],
         zoom: f64,
     ) {
-        let four = self.app.lock().settings.four_decks;
+        let (four, fx_rev1, fx_sel) = {
+            let a = self.app.lock();
+            (a.settings.four_decks, a.settings.fx_rev1, a.fx_sel)
+        };
         let sk = super::skin::atual();
         p.rect_filled(body.expand(8.0), 0.0, k_bg());
         // Em cima, sempre os 2 decks da frente (os que a controladora está comandando).
@@ -242,7 +245,11 @@ impl DjOsApp {
         for (k, &d) in side.iter().enumerate().filter(|_| fx_w > 0.0) {
             let h = (waves.height() - gap) / 2.0;
             let fr = Rect::from_min_size(pos2(waves.right() - fx_w, waves.top() + k as f32 * (h + gap)), vec2(fx_w, h));
-            draw_fx_pro(p, fr, d, &snap.decks[d], fx_pick[k]);
+            if fx_rev1 {
+                draw_fx_rev1(p, fr, d, &snap.decks[d], fx_sel[k], fx_pick[k]);
+            } else {
+                draw_fx_pro(p, fr, d, &snap.decks[d], fx_pick[k].map(|(_, k)| k));
+            }
         }
 
         // Faixa dos hot cues dos 2 decks da frente.
@@ -677,6 +684,38 @@ fn draw_fx_pro(p: &Painter, r: Rect, d: usize, s: &DeckSnap, pick: Option<FxKind
         let bar = Rect::from_min_size(pos2(r.left() + 10.0, y + 16.0), vec2(r.width() - 20.0, 4.0));
         p.rect_filled(bar, 0.0, k_panel2());
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * f.level.clamp(0.0, 1.0), 4.0)), 0.0, if f.active { k_orange() } else { k_dim() });
+    }
+}
+
+/// Efeitos no modo REV1 original: os 3 do lado, com o número do botão (aceso = escolhido), o
+/// tipo, a batida e a força; ON quando a alavanca liga. Embaixo, o tempo da batida em ms.
+fn draw_fx_rev1(p: &Painter, r: Rect, d: usize, s: &DeckSnap, sel: [bool; crate::shared::FX_SLOTS], pick: Option<(usize, FxKind)>) {
+    p.rect_filled(r, 0.0, k_panel());
+    let head = Rect::from_min_size(r.min, vec2(r.width(), 22.0));
+    p.rect_filled(head, 0.0, k_panel2());
+    tr(p, head.center(), Align2::CENTER_CENTER, format!("EFEITOS · DECK {}", d + 1), 12.0, k_dim());
+    if s.fx.iter().any(|f| f.active) {
+        tag(p, head.right_center() - vec2(4.0, 0.0), "ON", k_orange(), k_bg());
+    }
+    let foot = 20.0;
+    let lh = ((r.bottom() - head.bottom() - foot - 4.0) / 3.0).max(18.0);
+    for (i, f) in s.fx.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left() + 4.0, head.bottom() + 2.0 + i as f32 * lh), vec2(r.width() - 8.0, lh - 2.0));
+        p.rect_filled(row, 0.0, if f.active { k_line() } else { k_panel2() });
+        let num = Rect::from_min_size(pos2(row.left() + 3.0, row.center().y - 9.0), vec2(18.0, 18.0));
+        p.rect_filled(num, 2.0, if sel[i] { k_orange() } else { k_panel() });
+        tb(p, num.center(), Align2::CENTER_CENTER, format!("{}", i + 1), 12.0, if sel[i] { k_bg() } else { k_dim() });
+        let picking = pick.filter(|(slot, _)| *slot == i).map(|(_, k)| k);
+        let name = picking.unwrap_or(f.kind).name().to_uppercase();
+        let size = if lh > 34.0 { 15.0 } else { 12.0 };
+        tb(p, pos2(num.right() + 6.0, row.center().y), Align2::LEFT_CENTER, name, size, if picking.is_some() { k_orange() } else if sel[i] { k_text() } else { k_dim() });
+        tr(p, pos2(row.right() - 4.0, row.center().y), Align2::RIGHT_CENTER, format!("{}  {:.0}%", beats_label(f.beats), f.level * 100.0), 11.0, if sel[i] { k_text() } else { k_dim() });
+    }
+    // Tempo da batida em ms (do primeiro escolhido, no BPM do deck).
+    let base = (0..sel.len()).find(|&i| sel[i]).unwrap_or(0);
+    if s.bpm > 0.0 {
+        tr(p, pos2(r.left() + 10.0, r.bottom() - foot / 2.0), Align2::LEFT_CENTER, "TEMPO", 11.0, k_dim());
+        tb(p, pos2(r.right() - 10.0, r.bottom() - foot / 2.0), Align2::RIGHT_CENTER, format!("{:.0} ms", 60000.0 / s.bpm * s.fx[base].beats as f64), 13.0, k_text());
     }
 }
 

@@ -59,6 +59,24 @@ Efeitos: ECHO, PING PONG, REVERB, FLANGER, PHASER, WAHWAH, NOISE, CUT, ROLL, CRU
 soando ao desligar a alavanca (a cauda some sozinha). O LED do FX 1 fica aceso (pisca com o efeito
 ligado): é o que faz o knob central mandar a força. **Conferir com a REV1 na mão.**
 
+### Modo REV1 original (CONFIG → CONTROLADORA → "Efeitos como na REV1 de fábrica", desligado de fábrica)
+
+Como o mapeamento de fábrica (manual da REV1, "Effects section" e "Using effects"): 3 efeitos por
+lado, em série (de fábrica ECHO, REVERB, FLANGER).
+
+| Controle | MIDI | Função |
+|---|---|---|
+| FX 1 / FX 2 / FX 3 | 94/95 70 / 71 / 72 | Escolhe ou tira o efeito 1/2/3 (pode ser mais de um). Aceso = escolhido; pisca ligado. Com a alavanca ligada, entra ou sai na hora |
+| Alavanca | 94/95 50, 66, 47-49 | Liga os efeitos escolhidos; ao voltar ao centro desliga os três |
+| Knob central LEVEL/DEPTH | B4/B5 02, 04, 06 (+20) | Força dos efeitos escolhidos (um efeito escolhido depois recebe a última posição do knob) |
+| SHIFT + FX 1 | 94/95 63 | Próximo tipo do efeito 1 (entra depois de 1 s sem clicar) |
+| BROWSE girado segurando FX 1/2/3 | B4 50/51/52, B5 53/54/55 | Tipo do efeito 1/2/3 nos dois sentidos |
+| SHIFT + FX 2 / SHIFT + FX 3 | 94/95 06 / 07 | Batida menor / maior, a mesma nos três efeitos do lado |
+
+Com mais de um FX aceso, a REV1 manda as notas da alavanca e os CCs do knob de cada um: o DJ OS
+trata todos do mesmo jeito (liga os escolhidos, a força vale para os escolhidos). **Conferir com a
+REV1 na mão** (o que ela manda com nenhum FX aceso).
+
 ## Browser e pesquisa (canal 7)
 
 | Controle | MIDI | Função |

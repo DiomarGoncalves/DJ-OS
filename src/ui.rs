@@ -1073,7 +1073,7 @@ impl eframe::App for DjOsApp {
                 }
                 (
                     a.side,
-                    a.fx_pick.map(|p| p.map(|(k, _)| k)),
+                    [0, 1].map(|u| a.fx_pick[u].map(|(k, _)| (a.fx_pick_slot[u], k))),
                     a.wave_zoom,
                     a.big_browser,
                     a.decks.iter().map(|m| m.track.clone()).collect::<Vec<_>>(),

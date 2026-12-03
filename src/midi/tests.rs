@@ -177,6 +177,43 @@ fn efeitos_um_por_deck() {
     assert_eq!(r.one([0x94, 0x50, 0x7F]), "FxActive { deck: 2, slot: 0, on: true }");
 }
 
+/// Modo REV1 original (CONFIG → CONTROLADORA, desligado de fábrica): 3 efeitos por lado, como
+/// no mapeamento de fábrica (Serato/VirtualDJ).
+#[test]
+fn efeitos_tres_por_lado_como_na_rev1() {
+    let mut r = rig();
+    r.app.lock().settings.fx_rev1 = true;
+    r.snap.lock().decks[0].fx[1].beats = 0.5;
+    // De fábrica o efeito 1 está escolhido: a alavanca liga só ele e, ao soltar, desliga os três.
+    assert_eq!(r.send([0x94, 0x47, 0x7F]), ["FxActive { deck: 0, slot: 0, on: true }"]);
+    assert_eq!(r.send([0x94, 0x47, 0x00]).len(), 3);
+    // FX 2 escolhe o efeito 2 (recebe a força do knob); com a alavanca, liga os dois.
+    assert_eq!(r.send([0x94, 0x71, 0x7F]), ["FxLevel { deck: 0, slot: 1, v: 0.6 }"]);
+    assert_eq!(r.send([0x94, 0x48, 0x7F]), ["FxActive { deck: 0, slot: 0, on: true }", "FxActive { deck: 0, slot: 1, on: true }"]);
+    // FX 1 com a alavanca ligada: tira o efeito 1 na hora.
+    assert_eq!(r.send([0x94, 0x70, 0x7F]), ["FxActive { deck: 0, slot: 0, on: false }"]);
+    assert_eq!(r.app.lock().fx_sel[0], [false, true, false]);
+    // LEVEL/DEPTH: vale para os escolhidos.
+    r.send([0xB4, 0x04, 0x7F]);
+    assert_eq!(r.send([0xB4, 0x24, 0x7F]), ["FxLevel { deck: 0, slot: 1, v: 1.0 }"]);
+    // SHIFT + FX 3 / FX 2: batida maior / menor, igual nos três (a partir do primeiro escolhido).
+    assert_eq!(r.send([0x94, 0x07, 0x7F]), ["FxBeats { deck: 0, slot: 0, beats: 0.75 }", "FxBeats { deck: 0, slot: 1, beats: 0.75 }", "FxBeats { deck: 0, slot: 2, beats: 0.75 }"]);
+    assert_eq!(r.send([0x94, 0x06, 0x7F]).len(), 3);
+    // SHIFT + FX 1: escolhe o tipo do efeito 1 (entra depois de 1 s sem clicar).
+    assert!(r.send([0x94, 0x63, 0x7F]).is_empty());
+    assert_eq!(r.app.lock().fx_pick_slot[0], 0);
+    assert!(r.app.lock().fx_pick[0].is_some());
+    // BROWSE segurando FX 3 (direita): escolhe o tipo do efeito 3 daquele lado.
+    r.send([0xB5, 0x55, 0x01]);
+    assert_eq!(r.app.lock().fx_pick_slot[1], 2);
+    // LEDs: aceso = escolhido.
+    let (app, snap) = (r.app.lock(), *r.snap.lock());
+    let mut out = Vec::new();
+    leds(&app, &snap, false, &mut out);
+    let led = |n: u8| out.iter().rev().find(|m| m.0 == 0x94 && m.1 == n).map(|m| m.2);
+    assert_eq!((led(0x70), led(0x71), led(0x72)), (Some(0), Some(0x7F), Some(0)));
+}
+
 // --------------------------------------------------------------------- pads
 
 #[test]

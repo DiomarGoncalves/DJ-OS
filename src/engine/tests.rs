@@ -582,9 +582,11 @@ fn forca_zero_nao_muda_o_som() {
 
 #[test]
 fn um_efeito_por_deck() {
+    // O modo normal usa só o primeiro (ECHO de fábrica); os outros dois são do modo REV1 original.
     let d = Deck::new(FS);
-    assert_eq!(d.fx.len(), 1);
-    assert_eq!(d.fx[0].kind, FxKind::Echo);
+    assert_eq!(d.fx.len(), 3);
+    assert_eq!(d.fx.each_ref().map(|f| f.kind), [FxKind::Echo, FxKind::Reverb, FxKind::Flanger]);
+    assert!(d.fx.iter().all(|f| !f.active));
 }
 
 #[test]
@@ -1455,6 +1457,22 @@ fn tempos_do_show(r: &mut Rig) -> Vec<(&'static str, f64, f64)> {
         r.send(Cmd::FxLevel { deck: d, slot: 0, v: 0.6 });
     }
     res.push(("tocando com EQ, filtro e efeito", medir(r, 400), 8.0));
+    // Modo REV1 original: os 3 efeitos de cada deck ligados juntos (o pior caso: dois reverbs).
+    for d in 0..2 {
+        for (slot, kind) in [(1, FxKind::Reverb), (2, FxKind::Flanger)] {
+            r.send(Cmd::FxKind { deck: d, slot, kind });
+            r.send(Cmd::FxActive { deck: d, slot, on: true });
+            r.send(Cmd::FxLevel { deck: d, slot, v: 0.6 });
+        }
+    }
+    medir(r, 20);
+    res.push(("3 efeitos por deck (modo REV1)", medir(r, 400), 16.0));
+    for d in 0..2 {
+        for slot in 1..3 {
+            r.send(Cmd::FxActive { deck: d, slot, on: false });
+        }
+    }
+    medir(r, 940); // cauda dos efeitos 2 e 3 some antes do keylock (medida igual à de antes)
     for d in 0..2 {
         r.send(Cmd::Keylock { deck: d, on: true });
         r.send(Cmd::Tempo { deck: d, v: 0.8 });
@@ -1983,7 +2001,7 @@ fn cpu_da_thread() -> f64 {
 /// primeiros blocos (aquecimento) ficam de fora.
 fn picos(bloco: usize) -> Vec<(&'static str, f64, f64)> {
     let mut res = Vec::new();
-    for (nome, kl, fx) in [("tocando", false, false), ("efeitos", false, true), ("keylock com pitch", true, false)] {
+    for (nome, kl, fx) in [("tocando", false, 0), ("efeitos", false, 1), ("3 efeitos (modo REV1)", false, 3), ("keylock com pitch", true, 0)] {
         let mut r = rig();
         for d in 0..2 {
             r.send(Cmd::Load { deck: d, track: lisa(60.0, 220.0) });
@@ -1998,12 +2016,15 @@ fn picos(bloco: usize) -> Vec<(&'static str, f64, f64)> {
         let mut v = Vec::new();
         for b in 0..(20 * 48000 / bloco) {
             // Efeito escolhido e ligado com a música tocando (no 1º segundo e a cada 4 s).
-            if fx && b % (4 * 48000 / bloco) == 48000 / bloco {
+            // No modo REV1 original, os 3 efeitos de cada deck trocam e ligam juntos.
+            if fx > 0 && b % (4 * 48000 / bloco) == 48000 / bloco {
                 for d in 0..2 {
-                    let k = if (b / (4 * 48000 / bloco) + d) % 2 == 0 { FxKind::Echo } else { FxKind::Reverb };
-                    r.send(Cmd::FxKind { deck: d, slot: 0, kind: k });
-                    r.send(Cmd::FxActive { deck: d, slot: 0, on: true });
-                    r.send(Cmd::FxLevel { deck: d, slot: 0, v: 0.6 });
+                    for slot in 0..fx {
+                        let k = if (b / (4 * 48000 / bloco) + d + slot) % 2 == 0 { FxKind::Echo } else { FxKind::Reverb };
+                        r.send(Cmd::FxKind { deck: d, slot, kind: k });
+                        r.send(Cmd::FxActive { deck: d, slot, on: true });
+                        r.send(Cmd::FxLevel { deck: d, slot, v: 0.6 });
+                    }
                 }
             }
             let c0 = cpu_da_thread();

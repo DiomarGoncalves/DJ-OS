@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 pub const NUM_DECKS: usize = 4;
 /// Um efeito por deck (como na DDJ-REV1).
-pub const FX_SLOTS: usize = 1;
+/// Efeitos por deck. O modo normal usa só o primeiro; o modo REV1 original (3 por lado,
+/// como no Serato/VirtualDJ) usa os três, em série.
+pub const FX_SLOTS: usize = 3;
 pub use dj_os_analise::HOTCUES;
 pub const SAMPLER_SLOTS: usize = 8;
 

@@ -78,6 +78,11 @@ pub struct AppState {
     /// Efeito sendo escolhido com o botão FX 1 em cada lado (esquerda, direita): o efeito mostrado
     /// e a hora do último clique. Vira o efeito do deck depois de `FX_PICK_DELAY` sem clicar.
     pub fx_pick: [Option<(FxKind, Instant)>; 2],
+    /// Em qual efeito (slot) do lado vai entrar a escolha de `fx_pick` (no modo normal, sempre 0).
+    pub fx_pick_slot: [usize; 2],
+    /// Modo REV1 original: efeitos escolhidos (botões FX 1/2/3 acesos) e alavanca de cada lado.
+    pub fx_sel: [[bool; crate::shared::FX_SLOTS]; 2],
+    pub fx_lever: [bool; 2],
     pub pad_mode: [PadMode; NUM_DECKS],
     pub shift: bool,
     pub master_cue: bool,
@@ -131,6 +136,9 @@ impl AppState {
             decks: (0..NUM_DECKS).map(|_| DeckMeta::default()).collect(),
             side: [0, 1],
             fx_pick: [None, None],
+            fx_pick_slot: [0, 0],
+            fx_sel: [[true, false, false]; 2],
+            fx_lever: [false, false],
             pad_mode: [PadMode::HotCue; NUM_DECKS],
             shift: false,
             master_cue: false,
@@ -227,7 +235,7 @@ impl AppState {
             if let Some((kind, t)) = self.fx_pick[side] {
                 if t.elapsed() >= FX_PICK_DELAY {
                     self.fx_pick[side] = None;
-                    cmd.send(Cmd::FxKind { deck: self.side[side], slot: 0, kind });
+                    cmd.send(Cmd::FxKind { deck: self.side[side], slot: self.fx_pick_slot[side], kind });
                 }
             }
         }

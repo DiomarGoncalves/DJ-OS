@@ -156,7 +156,7 @@ pub fn fader_gain(v: f32, curve: u8) -> f32 {
 impl Deck {
     pub fn new(fs: f64) -> Self {
         let f = fs as f32;
-        let defaults = [FxKind::Echo];
+        let defaults = [FxKind::Echo, FxKind::Reverb, FxKind::Flanger];
         Self {
             fs,
             live_beat: 0.0,
