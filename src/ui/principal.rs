@@ -687,8 +687,8 @@ fn draw_fx_pro(p: &Painter, r: Rect, d: usize, s: &DeckSnap, pick: Option<FxKind
     }
 }
 
-/// Efeitos no modo REV1 original: os 3 do lado, com o número do botão (aceso = escolhido), o
-/// tipo, a batida e a força; ON quando a alavanca liga. Embaixo, o tempo da batida em ms.
+/// Efeitos no modo REV1 original: os 3 do lado, com o número do botão (aceso = o escolhido), o
+/// tipo, a batida e a força; ON quando a alavanca liga. Embaixo, o tempo da batida do escolhido.
 fn draw_fx_rev1(p: &Painter, r: Rect, d: usize, s: &DeckSnap, sel: [bool; crate::shared::FX_SLOTS], pick: Option<(usize, FxKind)>) {
     p.rect_filled(r, 0.0, k_panel());
     let head = Rect::from_min_size(r.min, vec2(r.width(), 22.0));

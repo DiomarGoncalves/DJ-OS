@@ -2001,7 +2001,7 @@ fn cpu_da_thread() -> f64 {
 /// primeiros blocos (aquecimento) ficam de fora.
 fn picos(bloco: usize) -> Vec<(&'static str, f64, f64)> {
     let mut res = Vec::new();
-    for (nome, kl, fx) in [("tocando", false, 0), ("efeitos", false, 1), ("3 efeitos (modo REV1)", false, 3), ("keylock com pitch", true, 0)] {
+    for (nome, kl, fx) in [("tocando", false, 0), ("efeitos", false, 1), ("trocando FX 1/2/3 (REV1)", false, 3), ("keylock com pitch", true, 0)] {
         let mut r = rig();
         for d in 0..2 {
             r.send(Cmd::Load { deck: d, track: lisa(60.0, 220.0) });
@@ -2016,15 +2016,19 @@ fn picos(bloco: usize) -> Vec<(&'static str, f64, f64)> {
         let mut v = Vec::new();
         for b in 0..(20 * 48000 / bloco) {
             // Efeito escolhido e ligado com a música tocando (no 1º segundo e a cada 4 s).
-            // No modo REV1 original, os 3 efeitos de cada deck trocam e ligam juntos.
+            // Modo REV1 original: com a alavanca ligada, FX 1/2/3 trocam de efeito a cada 4 s (um
+            // sai deixando a cauda, o outro entra), nos dois decks no mesmo bloco.
             if fx > 0 && b % (4 * 48000 / bloco) == 48000 / bloco {
+                let vez = b / (4 * 48000 / bloco);
                 for d in 0..2 {
-                    for slot in 0..fx {
-                        let k = if (b / (4 * 48000 / bloco) + d + slot) % 2 == 0 { FxKind::Echo } else { FxKind::Reverb };
-                        r.send(Cmd::FxKind { deck: d, slot, kind: k });
-                        r.send(Cmd::FxActive { deck: d, slot, on: true });
-                        r.send(Cmd::FxLevel { deck: d, slot, v: 0.6 });
+                    let k = if (vez + d) % 2 == 0 { FxKind::Echo } else { FxKind::Reverb };
+                    let slot = if fx == 1 { 0 } else { vez % fx };
+                    if fx > 1 {
+                        r.send(Cmd::FxActive { deck: d, slot: (slot + fx - 1) % fx, on: false });
                     }
+                    r.send(Cmd::FxKind { deck: d, slot, kind: k });
+                    r.send(Cmd::FxActive { deck: d, slot, on: true });
+                    r.send(Cmd::FxLevel { deck: d, slot, v: 0.6 });
                 }
             }
             let c0 = cpu_da_thread();

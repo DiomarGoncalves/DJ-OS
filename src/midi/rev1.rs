@@ -468,56 +468,52 @@ impl Rev1 {
         }
     }
 
-    /// Modo REV1 original (mapeamento de fábrica, como no Serato/VirtualDJ): 3 efeitos por lado.
-    /// FX 1/2/3 escolhem quais efeitos a alavanca e o LEVEL/DEPTH usam (mais de um ao mesmo
-    /// tempo); SHIFT + FX 1 troca o tipo do efeito 1; SHIFT + FX 2 / FX 3 mudam a batida.
+    /// Modo REV1 original (mapeamento de fábrica, como no VirtualDJ): 3 efeitos por lado, um por
+    /// vez. FX 1/2/3 escolhem qual (atalho rápido: acende só o escolhido); SHIFT + FX 1 troca o
+    /// tipo do efeito escolhido; SHIFT + FX 2 / FX 3 diminuem / aumentam a batida dele.
     fn fx_note_rev1(&mut self, u: usize, note: u8, down: bool) {
         let d = self.fx_deck(u);
+        let sel = self.app.lock().fx_sel[u];
+        let atual = (0..FX_SLOTS).find(|&i| sel[i]).unwrap_or(0);
         match note {
-            // Alavanca: liga os efeitos escolhidos; ao voltar ao centro desliga todos.
+            // Alavanca: liga o efeito escolhido; ao voltar ao centro desliga os três.
             0x50 | 0x66 | 0x47..=0x49 => {
-                let sel = {
-                    let mut a = self.app.lock();
-                    a.fx_lever[u] = down;
-                    if down && !a.fx_sel[u].contains(&true) {
-                        a.toast("Escolha um efeito: aperte FX 1, FX 2 ou FX 3".to_string());
-                    }
-                    a.fx_sel[u]
-                };
-                for (slot, &on) in sel.iter().enumerate() {
-                    if !down || on {
-                        self.send(Cmd::FxActive { deck: d, slot, on: down && on });
+                self.app.lock().fx_lever[u] = down;
+                if down {
+                    self.send(Cmd::FxActive { deck: d, slot: atual, on: true });
+                } else {
+                    for slot in 0..FX_SLOTS {
+                        self.send(Cmd::FxActive { deck: d, slot, on: false });
                     }
                 }
             }
-            // FX 1/2/3: escolhe ou tira o efeito. Com a alavanca ligada, ele entra ou sai na hora.
+            // FX 1/2/3: troca o efeito escolhido. Com a alavanca ligada, troca na hora (o anterior
+            // sai, deixando a cauda do eco/reverb).
             0x70..=0x72 if down => {
                 let slot = (note - 0x70) as usize;
-                let (on, lever) = {
-                    let mut a = self.app.lock();
-                    a.fx_sel[u][slot] = !a.fx_sel[u][slot];
-                    (a.fx_sel[u][slot], a.fx_lever[u])
-                };
-                if on {
-                    self.send(Cmd::FxLevel { deck: d, slot, v: self.fx_knob[u] });
+                if slot == atual {
+                    return;
                 }
-                if lever || !on {
-                    self.send(Cmd::FxActive { deck: d, slot, on: on && lever });
+                let lever = {
+                    let mut a = self.app.lock();
+                    a.fx_sel[u] = std::array::from_fn(|i| i == slot);
+                    a.fx_lever[u]
+                };
+                self.send(Cmd::FxLevel { deck: d, slot, v: self.fx_knob[u] });
+                if lever {
+                    self.send(Cmd::FxActive { deck: d, slot: atual, on: false });
+                    self.send(Cmd::FxActive { deck: d, slot, on: true });
                 }
             }
-            // SHIFT + FX 1: próximo tipo de efeito no efeito 1 (entra depois de 1 s sem clicar).
-            0x63 if down => self.pick_fx_slot(u, 0, 1),
-            // SHIFT + FX 2 / FX 3: batida menor / maior, a mesma nos três efeitos do lado.
+            // SHIFT + FX 1: próximo tipo no efeito escolhido (entra depois de 1 s sem clicar).
+            0x63 if down => self.pick_fx_slot(u, atual, 1),
+            // SHIFT + FX 2 / FX 3: batida menor / maior do efeito escolhido.
             0x06 | 0x07 if down => {
                 let dir = if note == 0x06 { -1 } else { 1 };
-                let fx = self.snap().decks[d].fx;
-                let sel = self.app.lock().fx_sel[u];
-                let base = (0..FX_SLOTS).find(|&i| sel[i]).unwrap_or(0);
-                let beats = step_beats(fx[base].beats, dir);
-                for slot in 0..FX_SLOTS {
-                    self.send(Cmd::FxBeats { deck: d, slot, beats });
-                }
-                self.app.lock().toast(format!("Deck {} · batida dos efeitos {}", d + 1, beats_label(beats)));
+                let f = self.snap().decks[d].fx[atual];
+                let beats = step_beats(f.beats, dir);
+                self.send(Cmd::FxBeats { deck: d, slot: atual, beats });
+                self.app.lock().toast(format!("Deck {} · {} {}", d + 1, f.kind.name(), beats_label(beats)));
             }
             _ => {}
         }
@@ -543,7 +539,7 @@ impl Rev1 {
         let rev1 = self.app.lock().settings.fx_rev1;
         match cc {
             // Knob central LEVEL/DEPTH: força do efeito. O CC muda conforme o botão FX aceso.
-            // No modo REV1 original vale para todos os efeitos escolhidos.
+            // No modo REV1 original vale para o efeito escolhido.
             0x02 | 0x04 | 0x06 | 0x22 | 0x24 | 0x26 => {
                 let base = if cc >= 0x20 { cc - 0x20 } else { cc };
                 let x = self.v14(4 + u, base, cc >= 0x20, v);
@@ -719,7 +715,7 @@ pub fn leds(app: &crate::app::AppState, snap: &Snapshot, blink: bool, out: &mut 
     // Botão FX 1 fica aceso (assim o knob central e a alavanca mandam os códigos do "slot 1");
     // pisca enquanto o efeito está ligado. FX 2 e FX 3 ficam apagados.
     if app.settings.fx_rev1 {
-        // Modo REV1 original: FX 1/2/3 acesos = escolhidos; piscam com o efeito ligado.
+        // Modo REV1 original: só o FX escolhido aceso; pisca com o efeito ligado.
         for u in 0..2 {
             let st = 0x94 + u as u8;
             let fx = &snap.decks[app.side[u]].fx;

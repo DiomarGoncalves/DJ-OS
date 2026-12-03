@@ -653,7 +653,7 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             v.push(Row::Info("Quantize: cue, hot cue e loop caem na batida; pular para um hot cue tocando não perde a fase".into()));
             v.push(Row::Info("Play na batida: dar PLAY com o outro deck tocando já entra na batida dele (anda até meia batida)".into()));
             v.push(Row::Info("Trava do LOAD: com o deck tocando no ar, o LOAD não troca a música (pare o deck, ou feche o fader ou o crossfader dele)".into()));
-            v.push(Row::Info("Efeitos da REV1 de fábrica: FX 1/2/3 escolhem os efeitos que a alavanca e o LEVEL/DEPTH usam (pode ser mais de um); SHIFT + FX 1 troca o efeito 1 (BROWSE segurando FX 1/2/3 troca cada um); SHIFT + FX 2/3 muda a batida".into()));
+            v.push(Row::Info("Efeitos da REV1 de fábrica: FX 1/2/3 escolhem um dos 3 efeitos (acende só ele); SHIFT + FX 1 troca o tipo do escolhido; SHIFT + FX 2/3 muda a batida dele; BROWSE segurando FX 1/2/3 troca cada um".into()));
             let left = crate::midi::log_left();
             let value = if left > 0 { format!("GRAVANDO ({}:{:02})", left / 60, left % 60) } else { "DESLIGADO".into() };
             v.push(Row::Item { label: "Registrar os botões (diagnóstico, 5 min)".into(), value, action: Action::MidiLog });
