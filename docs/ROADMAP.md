@@ -5,17 +5,16 @@
   lado, 3 efeitos (slots); FX 1/2/3 escolhem quais slots o LEVEL/DEPTH e a alavanca usam (dá para
   ligar mais de um); SHIFT + FX 1 troca o tipo do slot 1 (BROWSE girado segurando FX 1/2/3 troca o
   de cada slot); SHIFT + FX 2 / FX 3 diminui / aumenta a batida. A tela mostra os 3 slots de cada
-  lado com o tipo, a batida e se estão escolhidos. Testar como opção (desligada de fábrica) para ver
-  se fica melhor que o jeito de hoje (um efeito por deck). Manter SHIFT + MASTER CUE para CONFIG e
+  lado com o tipo, a batida e se estão escolhidos. Feito como opção (desligada de fábrica) no firmware 0130, um efeito por vez
+  como no VirtualDJ; ele gostou do que viu (09/12), falta testar tocando. Manter SHIFT + MASTER CUE para CONFIG e
   SHIFT + BROWSE para abrir o browser. Só a REV1: não vale a pena fazer isso para outras
   controladoras. Depois: banco de efeitos maior.
 - **Motor de áudio bom em qualquer controladora** (DDJ-400, FLX…): não trava, não corta, não fica
   ruim. Continua sendo a base de tudo.
 - **Skins que mudam o layout**, não só as cores (ex.: waveform na vertical). Um banco de skins.
 - **Configuração de áudio mais detalhada**, mas fácil de usar.
-- **Entrada de linha** (P2 de microfone/linha do computador) com os mesmos destinos do celular
-  (deck 3, deck 4 ou master ambiente). Melhor que o Bluetooth (sem atraso nem falha): um player ou
-  um receptor Bluetooth no P2, ou o celular tocando enquanto ele dá uma pausa.
+- ~~**Entrada de linha** (P2 do computador)~~: feita no firmware 0130 (03/12) e tirada em 09/12.
+  Ele testou no aniversário do pai e "não prestou, deu trabalho". Não refazer sem ele pedir.
 - **Futuro**: hardware próprio tipo XDJ-RR (tela sem toque com botões de função) ou CDJ velha com
   uma placa MIDI mandando os botões para o DJ OS (ver também ARM/Raspberry abaixo).
 

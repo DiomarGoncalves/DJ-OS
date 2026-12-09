@@ -13,10 +13,6 @@ para diferenciar firmwares de teste da mesma versão.
   escolhido (BROWSE segurando FX 1/2/3 troca cada um); SHIFT + FX 2/3 muda a batida do escolhido.
   A tela mostra os 3 efeitos de cada lado.
   O jeito de hoje (um efeito por deck) continua igual.
-- **Entrada de linha** (CONFIG → ENTRADA, a antiga aba CELULAR). O P2 de microfone/linha do
-  computador entra no deck 3, no deck 4 ou no master, como o celular, sem o atraso do Bluetooth:
-  um player, um receptor Bluetooth ou o celular no cabo. O Bluetooth do celular pode ficar
-  desligado ("Celular por Bluetooth: NÃO").
 - **MASTER só na controladora** (CONFIG → ÁUDIO, desligado de fábrica). No VirtualDJ, com o
   MASTER da REV1 no zero o som parava mas o medidor da tela continuava andando: o botão age dentro
   da controladora e o programa ficava sempre cheio. O DJ OS aplicava o botão duas vezes (no
