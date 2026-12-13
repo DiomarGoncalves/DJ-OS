@@ -1,0 +1,7 @@
+[build]
+target = "armv7-linux-androideabi"
+
+[target.armv7-linux-androideabi]
+# Linker e compiladores do NDK: o construir.sh acha e passa (sem caminho de máquina aqui).
+# A central é um Cortex-A35 (tem NEON); o alvo armv7 do Rust vem com NEON desligado. Medido: keylock 9,3 → 7,8 ms por bloco.
+rustflags = ["-C", "target-cpu=cortex-a35", "-C", "target-feature=+neon,+d32"]

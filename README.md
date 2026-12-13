@@ -87,6 +87,15 @@ Baixe em Releases o **`DJ-OS-Preparar-….exe`** (Windows) ou o **`DJ-OS-Prepara
 Escolha o pendrive e clique em **PREPARAR**. Músicas já preparadas são puladas; dá para parar e
 continuar depois.
 
+### Central multimídia de carro (Android)
+
+Uma central chinesa de carro com Android e tela de toque vira um aparelho de DJ barato: o
+**DJ OS Android** liga direto no lugar da tela do Android, com a controladora na USB. Baixe em
+Releases o **`dj-os-android-….apk`** (tags `android-v…`) e siga o
+[guia da central](android/GUIA-CENTRAL-MULTIMIDIA.md): instalar pelo ADB, modo DJ, logo de quando
+liga, a ficha técnica falsa dessas centrais e as funções de toque. Testado numa iMotor TP100
+(RK3326, Android 11) com a DDJ-REV1.
+
 ## Para quem desenvolve
 - Programa em Rust: o aparelho em `src/` (`cargo run --release`), a análise das músicas em
   `analise/` (compartilhada) e o DJ OS Preparar em `preparar/` (`cargo run --release -p dj-os-preparar`). Guia da controladora em

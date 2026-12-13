@@ -128,6 +128,10 @@ sistema estiver consolidado.
 - **Raspberry Pi / ARM (aarch64):** o programa em Rust compila para ARM; falta montar a imagem
   (raiz Ubuntu/Debian arm64 e o boot próprio do Raspberry, que não usa GRUB) e medir o desempenho
   do áudio e da tela.
+- **Central multimídia RK3326 como aparelho de DJ (ideia de 2026-12-11):** a central do Gol (tela
+  touch 1280×720) com o DJ OS num Linux enxuto e o som pela REV1. O kernel de fábrica já tem placa
+  de som USB, raw MIDI e tela sem Android; faltam o MCU, a placa de vídeo e medir o desempenho.
+  Estudo, firmware oficial e como voltar a ser multimídia: [central-rk3326.md](desenvolvimento/central-rk3326.md).
 - Android e Raspberry Pi ficaram de lado (2026-10-31): o foco é desktop (ISO + Preparar no
   Windows/Linux). Riscos anotados: no Android a REV1 pode abrir só 2 canais (sem CUE) e o atraso do
   som; no Pi precisa Pi 5 + fonte de 27 W + cooler e uma imagem própria (sem Ventoy).

@@ -1,0 +1,34 @@
+[package]
+name = "djos-teste-central"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Teste do DJ OS na central multimídia (Android 11, RK3326): motor de áudio do DJ OS, tela egui e saída pela REV1"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+dj-os-analise = { path = "../../analise" }
+parking_lot = { version = "0.12", features = ["deadlock_detection"] }
+rtrb = "0.3"
+libc = "0.2"
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+# Som direto no AAudio (modo de baixa latência, taxa nativa, 4 canais); o cpal não pede baixa
+# latência no Android e a central caía no caminho lento (220 ms e falhas). oboe só lista as saídas.
+ndk = { version = "0.9", features = ["audio", "api-level-28"] }
+jni = "0.21"
+ndk-context = "0.1"
+oboe = { version = "0.6", features = ["java-interface", "shared-stdcxx"] }
+winit = { version = "=0.30.13", features = ["android-native-activity"] }
+log = "0.4"
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+# Projeto à parte: não entra no workspace do DJ OS.
+[workspace]

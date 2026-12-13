@@ -1,0 +1,6 @@
+target/
+apk/build/
+apk/.gradle/
+*.apk
+apk/src/main/jniLibs/
+apk/local.properties

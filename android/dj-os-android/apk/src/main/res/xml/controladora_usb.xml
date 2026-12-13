@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Abre o app quando liga uma controladora USB-MIDI (ou qualquer coisa da Pioneer DJ / AlphaTheta, vendor 0x2B73)
+     e já dá a permissão de USB se a pessoa aceitar. -->
+<resources>
+    <usb-device class="1" subclass="3" />
+    <usb-device class="255" subclass="3" />
+    <usb-device vendor-id="11123" />
+</resources>
