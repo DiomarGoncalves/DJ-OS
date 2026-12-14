@@ -49,10 +49,11 @@ fn into_view(first: &mut usize, last: &mut usize, sel: usize, rows: usize, n: us
 }
 
 /// Tela de toque: arrastar o dedo dentro de `r` rola a lista (dedo para cima, lista desce).
-fn arrastar(ui: &egui::Ui, r: Rect, first: &mut usize, rows: usize, n: usize, row_h: f32) {
+/// O dedo que começa em `fora` (as setas da fila) não rola.
+fn arrastar(ui: &egui::Ui, r: Rect, fora: Option<Rect>, first: &mut usize, rows: usize, n: usize, row_h: f32) {
     let (down, origem, dy) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.delta().y));
     let mut acc = ARRASTO.lock();
-    if !down || !origem.is_some_and(|o| r.contains(o)) {
+    if !down || !origem.is_some_and(|o| r.contains(o) && !fora.is_some_and(|f| f.contains(o))) {
         if !down {
             *acc = 0.0;
         }
@@ -63,6 +64,27 @@ fn arrastar(ui: &egui::Ui, r: Rect, first: &mut usize, rows: usize, n: usize, ro
     *acc -= passos * row_h;
     if passos != 0.0 {
         *first = (*first as i64 + passos as i64).clamp(0, n.saturating_sub(rows) as i64) as usize;
+    }
+}
+
+/// Música da fila sendo arrastada pelas setas: qual é e para que posição vai ao soltar.
+struct Movendo {
+    path: PathBuf,
+    para: usize,
+}
+static MOVENDO: Mutex<Option<Movendo>> = Mutex::new(None);
+/// Hora da última linha rolada com a música arrastada na beirada da lista.
+static MOVENDO_ROLOU: Mutex<f64> = Mutex::new(0.0);
+
+/// Setas ▲▼ da fila (desenhadas: a fonte não tem os triângulos).
+fn setas(p: &Painter, r: Rect, cor: Color32) {
+    let w = r.width() / 2.0;
+    for (k, cima) in [(0.0, true), (1.0, false)] {
+        let b = Rect::from_min_size(pos2(r.left() + k * w + 2.0, r.top()), vec2(w - 4.0, r.height()));
+        p.rect_filled(b, 5.0, k_panel2());
+        let c = b.center();
+        let tri = if cima { vec![c + vec2(-8.0, 5.0), c + vec2(8.0, 5.0), c + vec2(0.0, -6.0)] } else { vec![c + vec2(-8.0, -5.0), c + vec2(8.0, -5.0), c + vec2(0.0, 6.0)] };
+        p.add(Shape::convex_polygon(tri, cor, Stroke::NONE));
     }
 }
 
@@ -160,6 +182,8 @@ enum Click {
     Folder(usize, bool),
     Track(usize, bool),
     Deck(usize),
+    /// Música da fila para outra posição (setas ou arrastar).
+    Mover(PathBuf, usize),
 }
 
 impl DjOsApp {
@@ -259,7 +283,7 @@ impl DjOsApp {
         let mut first = FIRST.lock();
         let mut ultima = ULTIMA_SEL.lock();
         into_view(&mut first.0, &mut ultima.0, lib.folder_sel, rows, lib.folders.len());
-        arrastar(ui, tree_rows, &mut first.0, rows, lib.folders.len(), row_h);
+        arrastar(ui, tree_rows, None, &mut first.0, rows, lib.folders.len(), row_h);
         let tp = p.with_clip_rect(tree_rows);
         for (k, i) in (first.0..(first.0 + rows).min(lib.folders.len())).enumerate() {
             let n = &lib.folders[i];
@@ -312,6 +336,9 @@ impl DjOsApp {
         let x_title = list.left() + num_w;
         let x_bpm = list.right() - key_w - bpm_w;
         let x_key = list.right() - key_w;
+        // Na fila: setas ▲▼ antes do BPM (tocar sobe/desce uma; segurar e arrastar leva aonde soltar).
+        let fila = lib.fila_aberta();
+        let x_ctrl = x_bpm - if fila { 112.0 } else { 0.0 };
         // Tocar no título ordena (menor → maior, maior → menor, ordem da pasta); a seta mostra qual.
         use crate::library::Coluna;
         let ordem = lib.ordem;
@@ -352,7 +379,9 @@ impl DjOsApp {
         let rows = (rows_r.height() / row_h).floor().max(1.0) as usize;
         let n = lib.tracks.len();
         into_view(&mut first.1, &mut ultima.1, lib.track_sel, rows, n);
-        arrastar(ui, rows_r, &mut first.1, rows, n, row_h);
+        let col_setas = fila.then(|| Rect::from_min_max(pos2(x_ctrl, rows_r.top()), pos2(x_bpm, rows_r.bottom())));
+        arrastar(ui, rows_r, col_setas, &mut first.1, rows, n, row_h);
+        let movendo = MOVENDO.lock().as_ref().map(|m| m.path.clone());
         let lp = p.with_clip_rect(rows_r);
         for (k, i) in (first.1..(first.1 + rows).min(n)).enumerate() {
             let e = &lib.tracks[i];
@@ -374,7 +403,7 @@ impl DjOsApp {
                 tr(&lp, pos2(x_num + 10.0, r.center().y), Align2::LEFT_CENTER, format!("{nn:02}"), font * 0.85, k_dim());
             }
             tr(&lp, pos2(x_title + 12.0, r.center().y), Align2::LEFT_CENTER, mark, font * 0.8, if is_loaded { k_green() } else { k_dim() });
-            let np = lp.with_clip_rect(Rect::from_min_max(pos2(x_title, r.top()), pos2(x_bpm - 8.0, r.bottom())));
+            let np = lp.with_clip_rect(Rect::from_min_max(pos2(x_title, r.top()), pos2(x_ctrl - 8.0, r.bottom())));
             let name = if e.artist.is_empty() { e.title.clone() } else { format!("{}  ·  {}", e.title, e.artist) };
             let name = match &e.when {
                 Some(w) => format!("{w}   {name}"),
@@ -399,6 +428,56 @@ impl DjOsApp {
             } else if !menu_aberto && (resp.clicked() || resp.double_clicked()) {
                 clicks.push(Click::Track(i, resp.double_clicked()));
             }
+            if fila {
+                let hz = Rect::from_min_max(pos2(x_ctrl, r.top() + 4.0), pos2(x_bpm - 4.0, r.bottom() - 4.0));
+                let arrastando = movendo.as_ref() == Some(&e.path);
+                setas(&lp, hz, if arrastando { k_orange() } else { k_text() });
+                let h = ui.interact(hz.intersect(rows_r), ui.id().with(("nav-mover", i)), egui::Sense::click_and_drag());
+                if !menu_aberto && h.drag_started() {
+                    *MOVENDO.lock() = Some(Movendo { path: e.path.clone(), para: i });
+                } else if !menu_aberto && h.clicked() && movendo.is_none() {
+                    let cima = h.interact_pointer_pos().is_some_and(|q| q.x < hz.center().x);
+                    if cima && i > 0 {
+                        clicks.push(Click::Mover(e.path.clone(), i - 1));
+                    } else if !cima {
+                        clicks.push(Click::Mover(e.path.clone(), i + 1));
+                    }
+                }
+            }
+        }
+        // Arrastando uma música da fila: a linha laranja mostra onde ela entra; na beirada a lista
+        // rola; soltou, muda de lugar.
+        if let Some(path) = movendo.filter(|_| fila) {
+            let (baixo, y, agora) = ui.input(|i| (i.pointer.any_down(), i.pointer.interact_pos().map(|q| q.y), i.time));
+            let mut m = MOVENDO.lock();
+            if let (Some(mv), Some(y)) = (m.as_mut(), y) {
+                let mut rolou = MOVENDO_ROLOU.lock();
+                if agora - *rolou > 0.15 {
+                    if y < rows_r.top() + row_h * 0.5 && first.1 > 0 {
+                        first.1 -= 1;
+                        *rolou = agora;
+                    } else if y > rows_r.bottom() - row_h * 0.5 && first.1 + rows < n {
+                        first.1 += 1;
+                        *rolou = agora;
+                    }
+                }
+                let k = ((y - rows_r.top()) / row_h).floor().max(0.0) as usize;
+                mv.para = (first.1 + k).min(n.saturating_sub(1));
+                let de = lib.tracks.iter().position(|t| t.path == mv.path).unwrap_or(mv.para);
+                if mv.para >= first.1 && mv.para < first.1 + rows {
+                    let ky = rows_r.top() + (mv.para - first.1) as f32 * row_h;
+                    let ly = if mv.para > de { ky + row_h } else { ky };
+                    lp.line_segment([pos2(rows_r.left(), ly), pos2(rows_r.right(), ly)], Stroke::new(4.0_f32, k_orange()));
+                }
+                ui.ctx().request_repaint();
+            }
+            if !baixo {
+                if let Some(mv) = m.take() {
+                    clicks.push(Click::Mover(path, mv.para));
+                }
+            }
+        } else if !fila {
+            MOVENDO.lock().take();
         }
         if n == 0 {
             let msg = if lib.folders.get(lib.folder_sel).is_some_and(|f| f.has_children) { "Nenhuma música aqui (LOAD abre as subpastas)" } else { "Nenhuma música aqui" };
@@ -590,6 +669,9 @@ impl DjOsApp {
                         }
                     }
                 }
+                Click::Mover(path, para) => {
+                    a.lib.mover_na_fila(&path, para);
+                }
                 Click::Deck(d) => match a.lib.selected_track().filter(|_| a.lib.focus != Focus::Folders) {
                     Some(_) if snap.decks[d].playing => a.toast(format!("Deck {} tocando: pare ele ou use o LOAD", d + 1)),
                     Some(t) => {
@@ -636,6 +718,10 @@ impl DjOsApp {
                         vec![("Ouvir no fone", 8), ("Pôr na fila (tag list)", 1), ("Fila + ligar o automix", 2), (if armado { "Toque de novo para APAGAR" } else { "Apagar do pendrive/HD" }, 3), ("Cancelar", 0)]
                     },
                 ),
+                Alvo::Pasta(i, nome) if a.lib.folders.get(*i).is_some_and(|n| n.kind == crate::library::NodeKind::Fila) => (
+                    plain(nome).to_string(),
+                    vec![(if armado { "Toque de novo para LIMPAR a fila" } else { "Limpar a fila" }, 9), ("Ligar o automix", 7), ("Cancelar", 0)],
+                ),
                 Alvo::Pasta(_, nome) => (plain(nome).to_string(), vec![("Pasta inteira na fila (tag list)", 4), ("Pasta inteira no automix", 5), ("Cancelar", 0)]),
             };
             let item_h = 50.0;
@@ -653,11 +739,11 @@ impl DjOsApp {
             let fundo = ui.interact(body.expand(8.0), ui.id().with("nav-menu-fundo"), egui::Sense::click());
             for (k, (texto, id)) in itens.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(caixa.left() + 8.0, caixa.top() + 44.0 + k as f32 * item_h), vec2(w - 16.0, item_h - 6.0));
-                let perigo = *id == 3;
+                let perigo = *id == 3 || *id == 9;
                 fp.rect_filled(r, 5.0, if perigo && armado { k_red() } else { k_panel2() });
                 tb(&fp, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, *texto, 15.0, if perigo && !armado { k_red() } else { k_text() });
                 if menu.soltou && ui.interact(r, ui.id().with(("nav-menu", *id)), egui::Sense::click()).clicked() {
-                    if *id == 3 && !armado {
+                    if perigo && !armado {
                         menu.apagar_armado = Some(agora);
                     } else {
                         escolha = Some((*id, menu.alvo.clone()));
@@ -696,6 +782,10 @@ impl DjOsApp {
                 }
             }
             Some((7, _)) => ligar_automix(&mut a, &self.cmd),
+            Some((9, _)) => {
+                let n = a.lib.limpar_fila();
+                a.toast(format!("Fila limpa ({n} música(s))"));
+            }
             Some((8, Alvo::Musica(e))) => {
                 if let Some(i) = a.lib.tracks.iter().position(|t| t.path == e.path) {
                     a.lib.select_track(i);

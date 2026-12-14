@@ -157,7 +157,8 @@ descobre sozinho:
 | **Segurar** uma música | Ouvir no fone, pôr na fila, fila + automix, apagar (dois toques) |
 | **Segurar** uma pasta | Pasta inteira na fila ou no automix |
 | Faixa de prévia (embaixo) | ▶ OUVIR toca a música selecionada **só no fone**, a partir de 12 s; tocar na waveform dela pula a pré-escuta. Escolheu outra música, a anterior para |
-| **▶ Automix · fila (N)** (no topo das pastas, com o automix ligado) | A fila do automix como uma pasta; segurar uma música tira da fila |
+| **▶ Automix · fila (N)** (no topo das pastas, com o automix ligado) | A fila do automix como uma pasta. Segurar a pasta: **limpar a fila** (dois toques). Segurar uma música: tirar da fila |
+| Setas **▲▼** ao lado das músicas da fila | Um toque sobe ou desce uma posição; segurar nas setas e arrastar leva a música para onde soltar (a linha laranja mostra onde ela entra) |
 
 **CONFIG**: a barra da direita rola a lista (toque ou arraste); opções perigosas pedem um segundo
 toque para confirmar.

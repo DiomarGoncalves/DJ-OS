@@ -24,7 +24,8 @@ host e de preferência tela 1280×720.
   inteira na fila ou no automix); pesquisa com teclado próprio.
 - **Pré-escuta no fone**: ▶ OUVIR toca a música selecionada só no fone, a partir de 12 s; trocar
   de música para a anterior.
-- Automix com a fila como uma pasta no topo do browser.
+- Automix com a fila como uma pasta no topo do browser: setas ▲▼ (ou segurar e arrastar) mudam a
+  ordem, e segurar a pasta limpa a fila.
 - Ganho automático (CONFIG → ÁUDIO) para as músicas entrarem no mesmo volume.
 - Celular por Bluetooth num deck (centrais iMotor).
 - **Modo da central** (CONFIG → SISTEMA): o DJ OS vira a tela inicial e desliga os apps que não

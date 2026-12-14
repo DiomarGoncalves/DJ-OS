@@ -933,21 +933,24 @@ impl Library {
     /// vai tocar). Chamado a cada quadro.
     pub fn atualizar_fila(&mut self, automix: bool) {
         let quer = automix || !self.prepare.is_empty();
-        let tem = self.folders.first().is_some_and(|n| n.kind == NodeKind::Fila);
-        if quer && !tem {
-            let vazio = self.folders.is_empty();
-            self.folders.insert(0, Node { name: String::new(), path: PathBuf::new(), depth: 0, kind: NodeKind::Fila, expanded: false, has_children: false });
-            if !vazio {
-                self.folder_sel += 1;
-            }
-        } else if !quer && tem {
-            self.folders.remove(0);
-            if self.folder_sel == 0 {
+        let filas = self.folders.iter().filter(|n| n.kind == NodeKind::Fila).count();
+        let certo = if quer { filas == 1 && self.folders.first().is_some_and(|n| n.kind == NodeKind::Fila) } else { filas == 0 };
+        if !certo {
+            // Um item só, sempre no topo (antes, a pesquisa entrava em cima e ele se duplicava).
+            let sel_fila = self.fila_aberta();
+            let acima = self.folders.iter().take(self.folder_sel).filter(|n| n.kind == NodeKind::Fila).count();
+            let sel = self.folder_sel - acima;
+            self.folders.retain(|n| n.kind != NodeKind::Fila);
+            if quer {
+                let vazio = self.folders.is_empty();
+                self.folders.insert(0, Node { name: String::new(), path: PathBuf::new(), depth: 0, kind: NodeKind::Fila, expanded: false, has_children: false });
+                self.folder_sel = if sel_fila || vazio { 0 } else { sel + 1 };
+            } else if sel_fila {
                 self.folder_sel = self.folders.iter().position(|n| !n.kind.is_virtual()).unwrap_or(0);
                 self.tracks_for = None;
                 self.refresh_tracks();
             } else {
-                self.folder_sel -= 1;
+                self.folder_sel = sel.min(self.folders.len().saturating_sub(1));
             }
         }
         if let Some(n) = self.folders.first_mut().filter(|n| n.kind == NodeKind::Fila) {
@@ -972,6 +975,24 @@ impl Library {
         let path = self.tracks.get(self.track_sel).filter(|_| self.fila_aberta())?.path.clone();
         let i = self.prepare.iter().position(|t| t.path == path)?;
         Some(self.prepare.remove(i).title)
+    }
+
+    /// Muda a música de lugar na fila (para a posição `para`); com a fila aberta, ela fica
+    /// selecionada no lugar novo. `false` se não estava na fila ou não mudou.
+    pub fn mover_na_fila(&mut self, path: &Path, para: usize) -> bool {
+        let Some(de) = self.prepare.iter().position(|t| t.path == path) else { return false };
+        let para = para.min(self.prepare.len() - 1);
+        if de == para {
+            return false;
+        }
+        let t = self.prepare.remove(de);
+        self.prepare.insert(para, t);
+        if self.fila_aberta() {
+            self.tracks_base = self.prepare.clone();
+            self.tracks = self.tracks_base.clone();
+            self.track_sel = para;
+        }
+        true
     }
 
     /// Abre o item da fila (SHIFT + girar o BROWSE); `false` se ele não está na árvore.
@@ -1082,7 +1103,7 @@ impl Library {
             Some(n) => n.name = label,
             None => {
                 // Logo depois da pesquisa (se houver), antes das unidades.
-                let at = self.folders.iter().take_while(|n| n.kind == NodeKind::Search).count();
+                let at = self.folders.iter().take_while(|n| matches!(n.kind, NodeKind::Fila | NodeKind::Search)).count();
                 self.folders.insert(at, Node { name: label, path: PathBuf::new(), depth: 0, kind: NodeKind::History, expanded: false, has_children: false });
                 if self.folder_sel >= at && self.folders.len() > 1 {
                     self.folder_sel += 1;
@@ -1197,8 +1218,10 @@ impl Library {
         self.results = Some((query.trim().to_string(), found));
         self.folders.retain(|f| f.kind != NodeKind::Search);
         let label = format!("🔍 {} ({n})", query.trim());
-        self.folders.insert(0, Node { name: label, path: PathBuf::new(), depth: 0, kind: NodeKind::Search, expanded: false, has_children: false });
-        self.folder_sel = 0;
+        // Logo abaixo da fila do automix, que fica sempre no topo.
+        let at = self.folders.iter().take_while(|n| n.kind == NodeKind::Fila).count();
+        self.folders.insert(at, Node { name: label, path: PathBuf::new(), depth: 0, kind: NodeKind::Search, expanded: false, has_children: false });
+        self.folder_sel = at;
         self.tracks_for = None;
         self.refresh_tracks();
         self.focus = Focus::Tracks;
@@ -1251,6 +1274,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("índice não terminou");
+    }
+
+    #[test]
+    fn fila_muda_de_lugar_e_limpa() {
+        let mut lib = Library::with_roots(vec![]);
+        for n in ["a", "b", "c", "d"] {
+            lib.add_to_prepare(TrackEntry::from_path(Path::new(&format!("/x/{n}.mp3"))));
+        }
+        lib.atualizar_fila(true);
+        assert!(lib.abrir_fila());
+        lib.atualizar_fila(true);
+        let nomes = |l: &Library| l.prepare.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        assert!(lib.mover_na_fila(Path::new("/x/d.mp3"), 0), "arrastou a última para o topo");
+        assert_eq!(nomes(&lib), ["d", "a", "b", "c"]);
+        assert_eq!(lib.tracks[lib.track_sel].title, "d", "a que mudou fica selecionada");
+        assert!(lib.mover_na_fila(Path::new("/x/a.mp3"), 99), "para baixo além do fim vai para o fim");
+        assert_eq!(nomes(&lib), ["d", "b", "c", "a"]);
+        assert!(!lib.mover_na_fila(Path::new("/x/d.mp3"), 0), "mesmo lugar não muda");
+        assert!(!lib.mover_na_fila(Path::new("/x/z.mp3"), 0), "fora da fila não mexe");
+        // Pesquisa entra abaixo da fila (antes ela empurrava e a fila se duplicava).
+        for q in ["a", "b", "c"] {
+            lib.search(q);
+            lib.atualizar_fila(true);
+        }
+        assert_eq!(lib.folders.iter().filter(|n| n.kind == NodeKind::Fila).count(), 1, "uma fila só");
+        assert_eq!(lib.folders[0].kind, NodeKind::Fila);
+        assert_eq!(lib.folders[lib.folder_sel].kind, NodeKind::Search, "a pesquisa fica selecionada");
+        // Fila repetida que já esteja na árvore (de antes da correção) vira uma só, no topo.
+        let dup = lib.folders[0].clone();
+        lib.folders.insert(2, dup);
+        lib.atualizar_fila(true);
+        assert_eq!(lib.folders.iter().filter(|n| n.kind == NodeKind::Fila).count(), 1);
+        assert_eq!(lib.folders[lib.folder_sel].kind, NodeKind::Search, "seleção não pula");
+        assert!(lib.abrir_fila());
+        assert_eq!(lib.limpar_fila(), 4);
+        assert!(lib.prepare.is_empty());
+        lib.atualizar_fila(false);
+        assert!(!lib.folders.iter().any(|n| n.kind == NodeKind::Fila), "fila vazia sem automix some da árvore");
     }
 
     #[test]
