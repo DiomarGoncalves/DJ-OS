@@ -50,6 +50,7 @@ pub struct Engine {
     /// Posição do botão do fone e se o reforço está ligado.
     fone_v: f32,
     fone_reforco: bool,
+    fone_limite: f32,
     /// MASTER só na controladora: o ganho digital fica no máximo, o botão age só no aparelho.
     master_fixo: bool,
     hp: Smooth,
@@ -180,6 +181,7 @@ impl Engine {
             master_reforco: false,
             fone_v: 0.6,
             fone_reforco: false,
+            fone_limite: 1.0,
             master_fixo: false,
             hp: Smooth::new(0.72, 0.002),
             hp_mix: Smooth::new(0.0, 0.002),
@@ -330,11 +332,15 @@ impl Engine {
             Cmd::HeadphoneLevel(v) => {
                 self.fone_v = v;
                 MEDIDOR_FONE_BOTAO.store(v.to_bits(), Relaxed);
-                self.hp.set(fone_gain(v, self.fone_reforco));
+                self.hp.set(fone_gain(v * self.fone_limite, self.fone_reforco));
             }
             Cmd::FoneReforco(on) => {
                 self.fone_reforco = on;
-                self.hp.set(fone_gain(self.fone_v, on));
+                self.hp.set(fone_gain(self.fone_v * self.fone_limite, on));
+            }
+            Cmd::FoneLimite(l) => {
+                self.fone_limite = l.clamp(0.5, 1.0);
+                self.hp.set(fone_gain(self.fone_v * self.fone_limite, self.fone_reforco));
             }
             Cmd::HeadphoneMix(v) => self.hp_mix.set(v.clamp(0.0, 1.0)),
             Cmd::FxKind { deck, slot, kind } if ok(deck) => {

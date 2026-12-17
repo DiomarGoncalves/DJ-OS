@@ -716,6 +716,26 @@ fn fone_com_reforco_sobe_sem_estourar() {
 }
 
 #[test]
+fn limite_do_fone_vira_o_maximo_do_botao() {
+    // Limite 88%: o botão no máximo soa igual ao botão em 88% sem limite.
+    let mut r = rig();
+    let (mut tx, rx) = rtrb::RingBuffer::<[f32; 2]>::new(48000 * 2);
+    for k in 0..48000 * 2 - 1 {
+        let x = 0.1 * (k as f32 * 0.05).sin();
+        let _ = tx.push([x, x]);
+    }
+    r.send(Cmd::FoneReforco(false));
+    r.send(Cmd::FoneLimite(0.88));
+    r.send(Cmd::HeadphoneLevel(1.0));
+    r.send(Cmd::PreviewAttach(rx));
+    r.run(24000);
+    let p = r.run(24000);
+    let limitado = p[2].max(p[3]);
+    let sem_limite = pico_do_fone(0.1, 0.88, false);
+    assert!((limitado / sem_limite - 1.0).abs() < 0.03, "máximo com limite = 88% sem limite ({limitado:.3} x {sem_limite:.3})");
+}
+
+#[test]
 fn celular_no_master_abaixa_quando_um_deck_toca() {
     let mut r = rig();
     let (mut tx, rx) = rtrb::RingBuffer::<[f32; 2]>::new(48000 * 8);

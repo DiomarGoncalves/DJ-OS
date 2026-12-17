@@ -984,6 +984,10 @@ impl DjOsApp {
         };
         let bp = p.with_clip_rect(body);
         let mut clicked = None;
+        // Slider do limite do fone: valor enquanto o dedo arrasta (grava ao soltar).
+        let mut slider: Option<usize> = None;
+        static SLIDER_MEXEU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (dedo, origem, dedo_em) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin(), i.pointer.interact_pos()));
         for (k, i) in (start..rows.len().min(start + visible)).enumerate() {
             let rr = Rect::from_min_size(body.min + vec2(0.0, k as f32 * row_h), vec2(body.width(), row_h - 5.0));
             match &rows[i] {
@@ -994,7 +998,7 @@ impl DjOsApp {
                 Row::Info(t) => {
                     text(&bp, rr.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, t, 13.0, DIM);
                 }
-                Row::Item { label, value, .. } => {
+                Row::Item { label, value, action } => {
                     let sel = Some(i) == sel_row;
                     bp.rect_filled(rr, 5.0, if sel { ACCENT.gamma_multiply(0.25) } else { PANEL2 });
                     if sel {
@@ -1002,8 +1006,28 @@ impl DjOsApp {
                     }
                     text(&bp, rr.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, label, 16.0, TEXT);
                     text(&bp, rr.right_center() - vec2(14.0, 0.0), Align2::RIGHT_CENTER, value, 14.0, if sel { ACCENT } else { DIM });
-                    if ui.interact(rr, ui.id().with(("config", tab, i)), egui::Sense::click()).clicked() {
+                    let tem_barra = *action == crate::settings::Action::FoneLimite;
+                    let (x0, x1) = (rr.left() + 330.0, rr.right() - 80.0);
+                    // Na linha com barra, só o nome é botão (anda de 4 em 4); a barra é arrastada.
+                    let botao = if tem_barra { rr.with_max_x(x0 - 14.0) } else { rr };
+                    if ui.interact(botao, ui.id().with(("config", tab, i)), egui::Sense::click()).clicked() {
                         clicked = Some(i);
+                    }
+                    // Limite do fone: arrastar na barra (50% a 100%). Só vale com o dedo começando nela.
+                    if tem_barra {
+                        let area = Rect::from_min_max(pos2(x0 - 12.0, rr.top()), pos2(x1 + 12.0, rr.bottom()));
+                        let n = value.trim_end_matches('%').parse::<f32>().unwrap_or(100.0);
+                        let f = ((n - 50.0) / 50.0).clamp(0.0, 1.0);
+                        let y = rr.center().y;
+                        bp.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(4.0_f32, LINE));
+                        bp.line_segment([pos2(x0, y), pos2(x0 + (x1 - x0) * f, y)], Stroke::new(4.0_f32, ACCENT));
+                        bp.circle_filled(pos2(x0 + (x1 - x0) * f, y), 10.0, ACCENT);
+                        if dedo && origem.is_some_and(|o| area.contains(o)) {
+                            if let Some(pt) = dedo_em {
+                                let f = ((pt.x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                                slider = Some((50.0 + f * 50.0).round() as usize);
+                            }
+                        }
                     }
                 }
             }
@@ -1037,6 +1061,15 @@ impl DjOsApp {
             }
         }
         let mut a = self.app.lock();
+        if let Some(n) = slider {
+            if a.settings.fone_limite != n {
+                a.settings.fone_limite = n;
+                self.cmd.send(Cmd::FoneLimite(n as f32 / 100.0));
+                SLIDER_MEXEU.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else if !dedo && SLIDER_MEXEU.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            a.settings.save();
+        }
         if let Some(i) = tab_click {
             crate::settings::select_tab(&mut a, i);
         }

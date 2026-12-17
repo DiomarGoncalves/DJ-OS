@@ -58,6 +58,10 @@ pub struct Settings {
     pub master_reforco: bool,
     /// Fone com reforço (+12 dB no máximo).
     pub fone_reforco: bool,
+    /// Até onde o botão do fone vai (50% a 100%): o máximo do botão vira este ponto. Na central o
+    /// fone da REV1 corta nas batidas fortes com o volume alto (falta energia na USB); 50% testado
+    /// sem cortes em 16/12.
+    pub fone_limite: usize,
     /// MASTER só na controladora (o botão da REV1 age no aparelho; o programa manda o som cheio).
     pub master_fixo: bool,
     /// Efeitos como no mapeamento de fábrica da REV1 (Serato/VirtualDJ): 3 por lado.
@@ -122,6 +126,7 @@ impl Default for Settings {
             auto_gain: true,
             master_reforco: false,
             fone_reforco: true,
+            fone_limite: if cfg!(target_os = "android") { 50 } else { 100 },
             master_fixo: false,
             fx_rev1: false,
             rec_target: 0,
@@ -187,6 +192,7 @@ impl Settings {
                 "ganho_automatico" => s.auto_gain = v == "sim",
                 "master_reforco" => s.master_reforco = v == "sim",
                 "fone_reforco" => s.fone_reforco = v == "sim",
+                "fone_limite" => s.fone_limite = v.parse::<usize>().map_or(s.fone_limite, |n| n.clamp(50, 100)),
                 "master_so_na_controladora" => s.master_fixo = v == "sim",
                 "efeitos_rev1" => s.fx_rev1 = v == "sim",
                 "gravar_em" => s.rec_target = num(crate::record::TARGETS.len()).unwrap_or(0),
@@ -235,7 +241,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_previa={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\nfone_reforco={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\nfone_reforco={}\nfone_limite={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -273,7 +279,8 @@ impl Settings {
             yn(self.master_reforco),
             yn(self.master_fixo),
             yn(self.fx_rev1),
-            yn(self.fone_reforco)
+            yn(self.fone_reforco),
+            self.fone_limite
         )
     }
 
@@ -312,6 +319,7 @@ impl Settings {
         cmd.send(Cmd::AutoGain(self.auto_gain));
         cmd.send(Cmd::MasterBoost(self.master_reforco));
         cmd.send(Cmd::FoneReforco(self.fone_reforco));
+        cmd.send(Cmd::FoneLimite(self.fone_limite as f32 / 100.0));
         cmd.send(Cmd::MasterFixo(self.master_fixo));
         // Fora do modo REV1 original só o primeiro efeito de cada deck é usado.
         if !self.fx_rev1 {
@@ -348,6 +356,7 @@ pub enum Action {
     AutoGain,
     MasterReforco,
     FoneReforco,
+    FoneLimite,
     MasterFixo,
     FxRev1,
     RecTarget,
@@ -593,6 +602,8 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
                 action: Action::FoneReforco,
             });
             v.push(Row::Info("Ligado: o botão do fone no meio já dá o volume da música e o máximo sobe +12 dB (o limitador segura os picos). Desligado: -6 dB no meio, +6 dB no máximo.".into()));
+            v.push(Row::Item { label: "Limite do fone".into(), value: format!("{}%", s.fone_limite), action: Action::FoneLimite });
+            v.push(Row::Info("Arraste a barra: o botão do fone no máximo vira este ponto e fica salvo. Se o fone cortar nas batidas fortes (falta energia na USB da central), abaixe.".into()));
             v.push(Row::Item {
                 label: "MASTER só na controladora (como no VirtualDJ)".into(),
                 value: if s.master_fixo { "LIGADO" } else { "DESLIGADO" }.into(),
@@ -1030,6 +1041,11 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
         Action::AutoGain => a.settings.auto_gain = !a.settings.auto_gain,
         Action::MasterReforco => a.settings.master_reforco = !a.settings.master_reforco,
         Action::FoneReforco => a.settings.fone_reforco = !a.settings.fone_reforco,
+        Action::FoneLimite => {
+            // 100 → 96 → 92 → 88 → ... → 60 → 100
+            let n = a.settings.fone_limite;
+            a.settings.fone_limite = if n <= 60 { 100 } else { (n - 4).max(60) };
+        }
         Action::MasterFixo => a.settings.master_fixo = !a.settings.master_fixo,
         Action::FxRev1 => a.settings.fx_rev1 = !a.settings.fx_rev1,
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
@@ -1216,6 +1232,7 @@ mod tests {
             auto_gain: false,
             master_reforco: true,
             fone_reforco: false,
+            fone_limite: 80,
             master_fixo: true,
             fx_rev1: true,
             rec_target: 2,

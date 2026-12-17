@@ -67,6 +67,11 @@ código do Linux como estava em 2026-12-11.
 
 ## Gerar, instalar, testar
 
+  Corte do fone nas batidas fortes com volume alto (16/12): o amplificador de fone da REV1 puxa mais
+  corrente e a USB da central não aguenta. Solução: CONFIG → ÁUDIO → "Limite do fone" (slider
+  50–100%, `fone_limite` no config.txt, `Cmd::FoneLimite`: o botão no máximo vira esse ponto; padrão
+  50% no Android, testado sem cortes). SSD no lugar do HD gasta bem menos energia (teste de 16/12 com
+  o SSD do Ventoy, pasta MUSICAS).
 - APK: `./construir.sh` → `dj-os-android.apk` (precisa do NDK 27.2 em `~/Android/Sdk/ndk/27.2.12479018`
   e do alvo `armv7-linux-androideabi`).
 - Instalar na central por ADB Wi-Fi: `adb -s <ip>:<porta> install -r -g dj-os-android.apk`; abrir:
