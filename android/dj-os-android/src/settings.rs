@@ -56,6 +56,8 @@ pub struct Settings {
     pub auto_gain: bool,
     /// Master com reforço de +6 dB no máximo (modo antigo). Desligado: máximo = 0 dB.
     pub master_reforco: bool,
+    /// Fone com reforço (+12 dB no máximo).
+    pub fone_reforco: bool,
     /// MASTER só na controladora (o botão da REV1 age no aparelho; o programa manda o som cheio).
     pub master_fixo: bool,
     /// Efeitos como no mapeamento de fábrica da REV1 (Serato/VirtualDJ): 3 por lado.
@@ -119,6 +121,7 @@ impl Default for Settings {
             phone_in: 0,
             auto_gain: true,
             master_reforco: false,
+            fone_reforco: true,
             master_fixo: false,
             fx_rev1: false,
             rec_target: 0,
@@ -183,6 +186,7 @@ impl Settings {
                 "receber_bluetooth" if v == "nao" => s.phone_in = 0,
                 "ganho_automatico" => s.auto_gain = v == "sim",
                 "master_reforco" => s.master_reforco = v == "sim",
+                "fone_reforco" => s.fone_reforco = v == "sim",
                 "master_so_na_controladora" => s.master_fixo = v == "sim",
                 "efeitos_rev1" => s.fx_rev1 = v == "sim",
                 "gravar_em" => s.rec_target = num(crate::record::TARGETS.len()).unwrap_or(0),
@@ -231,7 +235,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_previa={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\nfone_reforco={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -268,7 +272,8 @@ impl Settings {
             yn(self.mostrar_fila),
             yn(self.master_reforco),
             yn(self.master_fixo),
-            yn(self.fx_rev1)
+            yn(self.fx_rev1),
+            yn(self.fone_reforco)
         )
     }
 
@@ -306,6 +311,7 @@ impl Settings {
         cmd.send(Cmd::LineInRoute(crate::phone::route_target(self.phone_in)));
         cmd.send(Cmd::AutoGain(self.auto_gain));
         cmd.send(Cmd::MasterBoost(self.master_reforco));
+        cmd.send(Cmd::FoneReforco(self.fone_reforco));
         cmd.send(Cmd::MasterFixo(self.master_fixo));
         // Fora do modo REV1 original só o primeiro efeito de cada deck é usado.
         if !self.fx_rev1 {
@@ -341,6 +347,7 @@ pub enum Action {
     PhoneIn,
     AutoGain,
     MasterReforco,
+    FoneReforco,
     MasterFixo,
     FxRev1,
     RecTarget,
@@ -571,6 +578,21 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
                 action: Action::MasterReforco,
             });
             v.push(Row::Info("Desligado: MASTER no máximo = a música sem aumento nem distorção. Ligado: modo antigo, sobe +6 dB e o limitador aperta.".into()));
+            // Medidor: o botão do fone chega? o som sai cheio? (pico com queda lenta; 0 dB = máximo)
+            {
+                use crate::engine::{MEDIDOR_FONE_BOTAO, MEDIDOR_FONE_PICO, MEDIDOR_MASTER_PICO};
+                let ler = |a: &std::sync::atomic::AtomicU32| f32::from_bits(a.load(std::sync::atomic::Ordering::Relaxed));
+                let db = |x: f32| if x > 1e-4 { format!("{:+.1} dB", 20.0 * x.log10()) } else { "silêncio".into() };
+                let botao = ler(&MEDIDOR_FONE_BOTAO);
+                let botao = if botao.is_nan() { "não chegou da controladora".to_string() } else { format!("{:.0}%", botao * 100.0) };
+                v.push(Row::Info(format!("MEDIDOR · botão do fone: {botao} · pico no fone: {} · pico no master: {}", db(ler(&MEDIDOR_FONE_PICO)), db(ler(&MEDIDOR_MASTER_PICO)))));
+            }
+            v.push(Row::Item {
+                label: "Fone com reforço (+12 dB no máximo)".into(),
+                value: if s.fone_reforco { "LIGADO" } else { "DESLIGADO" }.into(),
+                action: Action::FoneReforco,
+            });
+            v.push(Row::Info("Ligado: o botão do fone no meio já dá o volume da música e o máximo sobe +12 dB (o limitador segura os picos). Desligado: -6 dB no meio, +6 dB no máximo.".into()));
             v.push(Row::Item {
                 label: "MASTER só na controladora (como no VirtualDJ)".into(),
                 value: if s.master_fixo { "LIGADO" } else { "DESLIGADO" }.into(),
@@ -1007,6 +1029,7 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
         }
         Action::AutoGain => a.settings.auto_gain = !a.settings.auto_gain,
         Action::MasterReforco => a.settings.master_reforco = !a.settings.master_reforco,
+        Action::FoneReforco => a.settings.fone_reforco = !a.settings.fone_reforco,
         Action::MasterFixo => a.settings.master_fixo = !a.settings.master_fixo,
         Action::FxRev1 => a.settings.fx_rev1 = !a.settings.fx_rev1,
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
@@ -1192,6 +1215,7 @@ mod tests {
             phone_in: 3,
             auto_gain: false,
             master_reforco: true,
+            fone_reforco: false,
             master_fixo: true,
             fx_rev1: true,
             rec_target: 2,

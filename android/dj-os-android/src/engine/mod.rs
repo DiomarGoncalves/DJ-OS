@@ -12,7 +12,19 @@ use crate::shared::{Cmd, SharedSnap, Snapshot, NUM_DECKS, SAMPLER_SLOTS};
 use crate::track::Track;
 use deck::Deck;
 use dsp::{soft_clip, Limiter, Smooth};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
+
+/// Medidor de CONFIG → ÁUDIO (bits de f32): posição do botão do fone que chegou da controladora
+/// (NaN = nunca chegou) e o pico do que sai no fone e no master, com queda lenta.
+pub static MEDIDOR_FONE_BOTAO: AtomicU32 = AtomicU32::new(0x7FC0_0000);
+pub static MEDIDOR_FONE_PICO: AtomicU32 = AtomicU32::new(0);
+pub static MEDIDOR_MASTER_PICO: AtomicU32 = AtomicU32::new(0);
+
+fn medir(a: &AtomicU32, pico: f32) {
+    let velho = f32::from_bits(a.load(Relaxed));
+    a.store(pico.max(velho * 0.995).to_bits(), Relaxed);
+}
 
 const BLOCK: usize = 64;
 
@@ -35,6 +47,9 @@ pub struct Engine {
     /// Posição do botão MASTER e o modo de reforço (+6 dB), para recalcular o ganho.
     master_v: f32,
     master_reforco: bool,
+    /// Posição do botão do fone e se o reforço está ligado.
+    fone_v: f32,
+    fone_reforco: bool,
     /// MASTER só na controladora: o ganho digital fica no máximo, o botão age só no aparelho.
     master_fixo: bool,
     hp: Smooth,
@@ -47,6 +62,8 @@ pub struct Engine {
     pre: [[[f32; 2]; BLOCK]; NUM_DECKS],
     post: [[[f32; 2]; BLOCK]; NUM_DECKS],
     master_peak: [f32; 2],
+    /// Pico do fone desde a última publicação (para o medidor).
+    fone_pico: f32,
     bt: Option<rtrb::Producer<[f32; 2]>>,
     rec: Option<rtrb::Producer<[f32; 2]>>,
     bt_source: u8,
@@ -86,6 +103,14 @@ fn xf_gains(x: f32, curve: u8) -> (f32, f32) {
 /// máximo somava +6 dB e o limitador espremia a música (distorção ao subir o master).
 /// `reforco` (CONFIG → ÁUDIO, desligado de fábrica) volta o modo antigo: 0 dB no meio, +6 dB
 /// no máximo.
+/// Botão do fone (HEADPHONES LEVEL), em curva ao quadrado. Normal: -6 dB no meio, +6 dB no
+/// máximo. Reforço (CONFIG → ÁUDIO, ligado de fábrica no Android: o amplificador de fone da REV1
+/// é fraco): 0 dB no meio, +12 dB no máximo; o limitador do fone segura os picos.
+pub fn fone_gain(v: f32, reforco: bool) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * if reforco { 4.0 } else { 2.0 }
+}
+
 pub fn master_gain(v: f32, reforco: bool) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if !reforco {
@@ -153,6 +178,8 @@ impl Engine {
             master: Smooth::new(0.98, 0.002),
             master_v: 0.98,
             master_reforco: false,
+            fone_v: 0.6,
+            fone_reforco: false,
             master_fixo: false,
             hp: Smooth::new(0.72, 0.002),
             hp_mix: Smooth::new(0.0, 0.002),
@@ -163,6 +190,7 @@ impl Engine {
             pre: [[[0.0; 2]; BLOCK]; NUM_DECKS],
             post: [[[0.0; 2]; BLOCK]; NUM_DECKS],
             master_peak: [0.0; 2],
+            fone_pico: 0.0,
             bt: None,
             rec: None,
             bt_source: 1,
@@ -299,7 +327,15 @@ impl Engine {
                 self.master_fixo = on;
                 self.atualiza_master();
             }
-            Cmd::HeadphoneLevel(v) => self.hp.set(v * v * 2.0),
+            Cmd::HeadphoneLevel(v) => {
+                self.fone_v = v;
+                MEDIDOR_FONE_BOTAO.store(v.to_bits(), Relaxed);
+                self.hp.set(fone_gain(v, self.fone_reforco));
+            }
+            Cmd::FoneReforco(on) => {
+                self.fone_reforco = on;
+                self.hp.set(fone_gain(self.fone_v, on));
+            }
             Cmd::HeadphoneMix(v) => self.hp_mix.set(v.clamp(0.0, 1.0)),
             Cmd::FxKind { deck, slot, kind } if ok(deck) => {
                 if let Some(f) = self.decks[deck].fx.get_mut(slot) {
@@ -567,6 +603,7 @@ impl Engine {
                     frame[2] = h[0];
                     frame[3] = h[1];
                 }
+                self.fone_pico = self.fone_pico.max(h[0].abs()).max(h[1].abs());
                 self.master_peak[0] = self.master_peak[0].max(mo[0].abs());
                 self.master_peak[1] = self.master_peak[1].max(mo[1].abs());
             }
@@ -582,6 +619,9 @@ impl Engine {
     }
 
     fn publish(&mut self) {
+        medir(&MEDIDOR_FONE_PICO, self.fone_pico);
+        medir(&MEDIDOR_MASTER_PICO, self.master_peak[0].max(self.master_peak[1]));
+        self.fone_pico = 0.0;
         if let Some(mut s) = self.snap.try_lock() {
             let mut snap = Snapshot {
                 decks: std::array::from_fn(|d| self.decks[d].snapshot()),

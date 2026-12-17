@@ -686,6 +686,35 @@ fn pre_escuta_sai_so_no_fone() {
     assert!(p[2] < 1e-4, "parou, o fone fica quieto ({:?})", p);
 }
 
+/// Pré-escuta com `nivel` no fone, botão do fone em `botao`: pico do fone (canais 3-4).
+fn pico_do_fone(nivel: f32, botao: f32, reforco: bool) -> f32 {
+    let mut r = rig();
+    let (mut tx, rx) = rtrb::RingBuffer::<[f32; 2]>::new(48000 * 2);
+    for k in 0..48000 * 2 - 1 {
+        let x = nivel * (k as f32 * 0.05).sin();
+        let _ = tx.push([x, x]);
+    }
+    r.send(Cmd::FoneReforco(reforco));
+    r.send(Cmd::HeadphoneLevel(botao));
+    r.send(Cmd::PreviewAttach(rx));
+    r.run(24000);
+    let p = r.run(24000);
+    p[2].max(p[3])
+}
+
+#[test]
+fn fone_com_reforco_sobe_sem_estourar() {
+    // Música baixa: no meio do botão o reforço dobra o volume (0 dB em vez de -6 dB).
+    let (normal, forte) = (pico_do_fone(0.2, 0.5, false), pico_do_fone(0.2, 0.5, true));
+    assert!((forte / normal - 2.0).abs() < 0.1, "meio do botão: +6 dB com o reforço ({normal:.3} → {forte:.3})");
+    // No máximo, +12 dB.
+    let (normal, forte) = (pico_do_fone(0.1, 1.0, false), pico_do_fone(0.1, 1.0, true));
+    assert!((forte / normal - 2.0).abs() < 0.1, "máximo: +12 dB em vez de +6 dB ({normal:.3} → {forte:.3})");
+    // Música alta com o botão no máximo: o limitador segura, não passa da escala.
+    let alto = pico_do_fone(0.9, 1.0, true);
+    assert!(alto <= 1.0 && alto > 0.7, "limitador do fone segura os picos ({alto:.3})");
+}
+
 #[test]
 fn celular_no_master_abaixa_quando_um_deck_toca() {
     let mut r = rig();

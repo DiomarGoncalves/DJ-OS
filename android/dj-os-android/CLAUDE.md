@@ -28,6 +28,16 @@ Estudo completo da central (hardware, firmware, recuperação, MCU, medições):
 - O mixer da central roda a **44,1 kHz**; a REV1 só tem **48 kHz**. O motor roda a 48 kHz (`FS`
   em `audio_out.rs`); sem a REV1 o AAudio reamostra (mais atraso, só para quando ela não está).
 - Processador fraco (4× Cortex-A35): **otimizar sempre**. Medir na central, não no PC.
+- **Fone baixo = energia da USB, não software** (investigado em 2026-12-16). A REV1 não tem
+  volume na USB (sem Feature Unit) e os botões MASTER/FONE são só MIDI: o volume é todo do motor.
+  Medido: o fone sai a -0,6 dB (o teto) na central e no Linux, mesmo formato (alt 1, S24_3LE, 48 kHz),
+  e no notebook soa bem mais alto. A USB da central é fraca: com um **HD de disco** na outra porta
+  (ou cabo ruim) o amplificador de fone da REV1 perde força (a REV1 pisca ao ligar o HD; a central
+  chegou a reiniciar ao tirar o HD); o master quase não sente. Solução: pendrive no lugar do HD, ou
+  HD/REV1 com 5 V próprios (step down dos 12 V, cabo USB com o vermelho cortado do lado da central e
+  terra comum). Porta OTG (`dwc2`, USB 1) dá picotes no som: a REV1 fica na EHCI (USB 2). Medidor
+  em CONFIG → ÁUDIO (botão do fone que chegou, picos do fone e do master); fone com reforço
+  (`fone_gain`, ×4, ligado de fábrica). Não suba mais o ganho: passar de 0 dB só distorce.
 
 ## Como funciona (o que mudou em relação ao Linux)
 
