@@ -285,18 +285,13 @@ pub fn sources() -> Vec<(String, PathBuf)> {
         }
     }
     // Android: pendrives e cartões aparecem em /storage/<id> ("emulated" e "self" são a memória
-    // interna, que entra pelas pastas Music e Download).
+    // interna do Android). As pastas Music e Download ficam de fora: na central só entram as
+    // músicas internas do DJ OS e o pendrive/HD.
     #[cfg(target_os = "android")]
     {
         for d in list_dirs(Path::new("/storage")).into_iter().filter(|d| d.file_name().is_some_and(|n| n != "emulated" && n != "self")) {
             let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             out.push((format!("💾 {name}"), d));
-        }
-        for local in ["Music", "Download"] {
-            let p = PathBuf::from("/storage/emulated/0").join(local);
-            if p.is_dir() {
-                out.push((format!("🏠 {local}"), p));
-            }
         }
     }
     let user = std::env::var("USER").unwrap_or_default();
@@ -1190,6 +1185,61 @@ impl Library {
         self.played.remove(path);
         self.track_sel = self.track_sel.min(self.tracks.len().saturating_sub(1));
         self.prepare_sel = self.prepare_sel.min(self.prepare.len().saturating_sub(1));
+    }
+
+    /// Depois de copiar para a memória interna ou tirar de lá: põe/tira da pesquisa, refaz o
+    /// galho da memória interna na árvore (sem fechar o resto) e relê a lista aberta.
+    pub fn relida_interna(&mut self, novas: &[PathBuf], tiradas: &[PathBuf]) {
+        for t in tiradas {
+            let dentro: Vec<PathBuf> = self.index.lock().entries.iter().filter(|(_, e)| e.path.starts_with(t)).map(|(_, e)| e.path.clone()).collect();
+            for p in dentro.iter().chain(std::iter::once(t)) {
+                self.esquecer(p);
+            }
+        }
+        {
+            let mut ix = self.index.lock();
+            for p in novas {
+                if ix.entries.iter().any(|(_, e)| e.path == *p) {
+                    continue;
+                }
+                let t = TrackEntry::from_path(p);
+                let key = normalize(&format!("{} {} {}", t.artist, t.title, p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()));
+                ix.entries.push((key, t));
+            }
+            ix.versao += 1;
+        }
+        let raiz = crate::interna::pasta();
+        let sel = self.folders.get(self.folder_sel).map(|n| (n.kind, n.path.clone()));
+        if let Some(i) = self.folders.iter().position(|n| n.kind == NodeKind::Source && n.path == raiz) {
+            let aberto = self.folders[i].expanded;
+            let fim = (i + 1..self.folders.len()).find(|&j| self.folders[j].depth <= self.folders[i].depth).unwrap_or(self.folders.len());
+            // Lembra quais subpastas estavam abertas para abrir de novo.
+            let abertas: Vec<PathBuf> = self.folders[i + 1..fim].iter().filter(|n| n.expanded).map(|n| n.path.clone()).collect();
+            self.folders.drain(i + 1..fim);
+            let (nome, depth) = (self.folders[i].name.clone(), self.folders[i].depth);
+            self.folders[i] = Self::node(nome, raiz.clone(), depth, NodeKind::Source);
+            if aberto && self.folders[i].has_children {
+                let mut j = i;
+                let mut fim = i + 1;
+                while j < fim {
+                    let n = self.folders[j].clone();
+                    if j == i || (abertas.contains(&n.path) && n.has_children) {
+                        let filhos = Self::children(&n);
+                        fim += filhos.len();
+                        self.folders.splice(j + 1..j + 1, filhos);
+                        self.folders[j].expanded = true;
+                    }
+                    j += 1;
+                }
+            }
+        }
+        // A pasta selecionada pode ter sumido (tirada): volta para a memória interna.
+        self.folder_sel = sel
+            .and_then(|(k, p)| self.folders.iter().position(|n| n.kind == k && n.path == p))
+            .or_else(|| self.folders.iter().position(|n| n.path == raiz))
+            .unwrap_or(0);
+        self.tracks_for = None;
+        self.refresh_tracks();
     }
 
     /// Coloca a música na fila ("Preparar"), se ainda não estiver; devolve o nome.

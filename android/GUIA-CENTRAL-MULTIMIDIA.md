@@ -154,8 +154,8 @@ descobre sozinho:
 | **Nº / Música / BPM / Tom** (cabeçalho) | Ordena: crescente → decrescente → normal. A coluna Nº aparece em playlist baixada com número na frente (01, 02...) |
 | **FILTRO** | Todas → não tocadas → BPM do que toca → tom que combina |
 | 🔍 **PESQUISAR** | Pesquisa com o teclado do DJ OS |
-| **Segurar** uma música | Ouvir no fone, pôr na fila, fila + automix, apagar (dois toques) |
-| **Segurar** uma pasta | Pasta inteira na fila ou no automix |
+| **Segurar** uma música | Ouvir no fone, pôr na fila, fila + automix, copiar para a memória interna, apagar (dois toques). Se a música já está na memória interna: **tirar da memória interna** (dois toques) no lugar de copiar/apagar |
+| **Segurar** uma pasta | Pasta inteira na fila ou no automix; pasta inteira para a memória interna (ou tirar a pasta de lá, com dois toques). A cópia leva junto a análise já feita (BPM, tom, cues) |
 | Faixa de prévia (embaixo) | ▶ OUVIR toca a música selecionada **só no fone**, a partir de 12 s; tocar na waveform dela pula a pré-escuta. Escolheu outra música, a anterior para |
 | **▶ Automix · fila (N)** (no topo das pastas, com o automix ligado) | A fila do automix como uma pasta. Segurar a pasta: **limpar a fila** (dois toques). Segurar uma música: tirar da fila |
 | Setas **▲▼** ao lado das músicas da fila | Um toque sobe ou desce uma posição; segurar nas setas e arrastar leva a música para onde soltar (a linha laranja mostra onde ela entra) |

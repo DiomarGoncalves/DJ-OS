@@ -117,6 +117,12 @@ static MENU: Mutex<Option<Menu>> = Mutex::new(None);
 static SEGUROU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Músicas apagadas por trás: caminho e o resultado.
 static APAGADAS: Mutex<Vec<(PathBuf, Result<(), String>)>> = Mutex::new(Vec::new());
+/// Cópia para a memória interna rodando por trás: (feitas, total) e o último quarto avisado.
+static COPIANDO: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+static COPIA_AVISO: Mutex<usize> = Mutex::new(0);
+/// Cópia que acabou (o resultado) e o que foi tirado da memória interna.
+static COPIADA: Mutex<Option<crate::interna::Copia>> = Mutex::new(None);
+static TIRADAS: Mutex<Vec<(PathBuf, Result<(), String>)>> = Mutex::new(Vec::new());
 
 /// Dedo segurado ~0,6 s no mesmo lugar (ou botão direito do mouse): abre o menu, uma vez por toque.
 fn segurou(ui: &egui::Ui, resp: &egui::Response) -> bool {
@@ -696,6 +702,46 @@ impl DjOsApp {
             }
         }
 
+        // ---- memória interna: cópia andando, cópia que acabou, o que foi tirado ----
+        if let Some((f, t)) = *COPIANDO.lock() {
+            // Pasta grande: avisa a cada quarto (sem tapar a tela o tempo todo).
+            let q = if t > 1 { f * 4 / t } else { 0 };
+            let mut aviso = COPIA_AVISO.lock();
+            if q > *aviso && q < 4 {
+                *aviso = q;
+                a.toast(format!("Copiando para a memória interna: {f} de {t}…"));
+            }
+        }
+        if let Some(c) = COPIADA.lock().take() {
+            a.lib.relida_interna(&c.copiadas, &[]);
+            let n = c.copiadas.len();
+            let mut m = match n {
+                0 if c.erro.is_none() => "Já está na memória interna".to_string(),
+                0 => String::new(),
+                1 => format!("Copiada para a memória interna ({})", crate::interna::tamanho(c.bytes)),
+                _ => format!("{n} músicas copiadas para a memória interna ({})", crate::interna::tamanho(c.bytes)),
+            };
+            if c.ja_tinha > 0 && n > 0 {
+                m += &format!(" · {} já estavam lá", c.ja_tinha);
+            }
+            if let Some(e) = &c.erro {
+                m = if m.is_empty() { format!("Não copiou: {e}") } else { format!("{m} · parou: {e}") };
+            } else if let Some(l) = crate::interna::livre() {
+                m += &format!(" · livre: {}", crate::interna::tamanho(l));
+            }
+            a.toast(m);
+        }
+        for (path, r) in std::mem::take(&mut *TIRADAS.lock()) {
+            let nome = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            match r {
+                Ok(()) => {
+                    a.lib.relida_interna(&[], std::slice::from_ref(&path));
+                    a.toast(format!("Tirada da memória interna: {nome}"));
+                }
+                Err(e) => a.toast(format!("Não deu para tirar {nome}: {e}")),
+            }
+        }
+
         // ---- menu de segurar o dedo (música ou pasta) ----
         if let Some((alvo, em)) = abrir_menu {
             *MENU.lock() = Some(Menu { alvo, em, soltou: false, apagar_armado: None });
@@ -715,14 +761,36 @@ impl DjOsApp {
                     if na_fila {
                         vec![("Ouvir no fone", 8), ("Tirar da fila", 6), ("Ligar o automix", 7), ("Cancelar", 0)]
                     } else {
-                        vec![("Ouvir no fone", 8), ("Pôr na fila (tag list)", 1), ("Fila + ligar o automix", 2), (if armado { "Toque de novo para APAGAR" } else { "Apagar do pendrive/HD" }, 3), ("Cancelar", 0)]
+                        let mut v = vec![("Ouvir no fone", 8), ("Pôr na fila (tag list)", 1), ("Fila + ligar o automix", 2)];
+                        // Na memória interna: tirar de lá; fora: copiar para lá (ou apagar do pendrive).
+                        if crate::interna::contem(&e.path) {
+                            v.push((if armado { "Toque de novo para TIRAR" } else { "Tirar da memória interna" }, 11));
+                        } else {
+                            if !crate::interna::no_aparelho(&e.path) {
+                                v.push(("Copiar para a memória interna", 10));
+                            }
+                            v.push((if armado { "Toque de novo para APAGAR" } else { "Apagar do pendrive/HD" }, 3));
+                        }
+                        v.push(("Cancelar", 0));
+                        v
                     },
                 ),
                 Alvo::Pasta(i, nome) if a.lib.folders.get(*i).is_some_and(|n| n.kind == crate::library::NodeKind::Fila) => (
                     plain(nome).to_string(),
                     vec![(if armado { "Toque de novo para LIMPAR a fila" } else { "Limpar a fila" }, 9), ("Ligar o automix", 7), ("Cancelar", 0)],
                 ),
-                Alvo::Pasta(_, nome) => (plain(nome).to_string(), vec![("Pasta inteira na fila (tag list)", 4), ("Pasta inteira no automix", 5), ("Cancelar", 0)]),
+                Alvo::Pasta(i, nome) => {
+                    let mut v = vec![("Pasta inteira na fila (tag list)", 4), ("Pasta inteira no automix", 5)];
+                    if let Some(n) = a.lib.folders.get(*i).filter(|n| matches!(n.kind, crate::library::NodeKind::Dir | crate::library::NodeKind::Source)) {
+                        if crate::interna::contem(&n.path) {
+                            v.push((if armado { "Toque de novo para TIRAR a pasta" } else { "Tirar a pasta da memória interna" }, 13));
+                        } else if !crate::interna::no_aparelho(&n.path) {
+                            v.push(("Pasta inteira para a memória interna", 12));
+                        }
+                    }
+                    v.push(("Cancelar", 0));
+                    (plain(nome).to_string(), v)
+                }
             };
             let item_h = 50.0;
             let w = 400.0;
@@ -739,7 +807,7 @@ impl DjOsApp {
             let fundo = ui.interact(body.expand(8.0), ui.id().with("nav-menu-fundo"), egui::Sense::click());
             for (k, (texto, id)) in itens.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(caixa.left() + 8.0, caixa.top() + 44.0 + k as f32 * item_h), vec2(w - 16.0, item_h - 6.0));
-                let perigo = *id == 3 || *id == 9;
+                let perigo = matches!(*id, 3 | 9 | 11 | 13);
                 fp.rect_filled(r, 5.0, if perigo && armado { k_red() } else { k_panel2() });
                 tb(&fp, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, *texto, 15.0, if perigo && !armado { k_red() } else { k_text() });
                 if menu.soltou && ui.interact(r, ui.id().with(("nav-menu", *id)), egui::Sense::click()).clicked() {
@@ -799,6 +867,50 @@ impl DjOsApp {
                     APAGADAS.lock().push((e.path, r));
                     ctx.request_repaint();
                 });
+            }
+            Some((10 | 12, alvo)) => {
+                let alvo = match alvo {
+                    Alvo::Musica(e) => Some(e.path),
+                    Alvo::Pasta(i, _) => a.lib.folders.get(i).map(|n| n.path.clone()),
+                };
+                let copiando = *COPIANDO.lock();
+                if let Some((f, t)) = copiando {
+                    a.toast(format!("Já está copiando ({f} de {t}): espere acabar"));
+                } else if let Some(p) = alvo {
+                    let plano = crate::interna::planejar(&p);
+                    let n = plano.len();
+                    if n == 0 {
+                        a.toast("Nenhuma música nessa pasta");
+                    } else {
+                        *COPIANDO.lock() = Some((0, n));
+                        *COPIA_AVISO.lock() = 0;
+                        a.toast(if n == 1 { "Copiando para a memória interna…".to_string() } else { format!("Copiando {n} músicas para a memória interna…") });
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            // Por trás, devagar: o som não pode engasgar por causa da cópia.
+                            crate::import::low_priority();
+                            let c = crate::interna::copiar(&plano, |f, t| *COPIANDO.lock() = Some((f, t)));
+                            *COPIANDO.lock() = None;
+                            *COPIADA.lock() = Some(c);
+                            ctx.request_repaint();
+                        });
+                    }
+                }
+            }
+            Some((id @ (11 | 13), alvo)) => {
+                let alvo = match alvo {
+                    Alvo::Musica(e) if id == 11 => Some(e.path),
+                    Alvo::Pasta(i, _) if id == 13 => a.lib.folders.get(i).map(|n| n.path.clone()),
+                    _ => None,
+                };
+                if let Some(p) = alvo {
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let r = crate::interna::tirar(&p).map_err(|e| e.to_string());
+                        TIRADAS.lock().push((p, r));
+                        ctx.request_repaint();
+                    });
+                }
             }
             Some((id @ (4 | 5), Alvo::Pasta(i, nome))) => {
                 let v = a.lib.musicas_do_item(i);

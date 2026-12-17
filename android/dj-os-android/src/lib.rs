@@ -20,6 +20,7 @@ pub mod firmware;
 pub mod grid;
 pub mod history;
 pub mod import;
+pub mod interna;
 pub mod library;
 pub mod midi;
 pub mod navegador;
