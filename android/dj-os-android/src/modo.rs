@@ -69,6 +69,33 @@ pub fn trocar(dj: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Memória livre do aparelho (MB), pelo /proc/meminfo.
+fn memoria_livre_mb() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .map_or(0, |kb| kb / 1024)
+}
+
+/// CONFIG → SISTEMA → Limpar memória: fecha os apps parados em segundo plano (os "em cache" do
+/// Android, com `am kill-all`; o que está na tela, os serviços e o sistema ficam). Precisa da
+/// permissão KILL_BACKGROUND_PROCESSES (manifesto). Demora ~2 s. Devolve a mensagem do aviso.
+pub fn limpar_memoria() -> String {
+    if !cfg!(target_os = "android") {
+        return "Limpar memória: só na central".into();
+    }
+    let antes = memoria_livre_mb();
+    let ok = std::process::Command::new("/system/bin/am").arg("kill-all").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let depois = memoria_livre_mb();
+    log::info!("limpar memória: {antes} → {depois} MB livres (am kill-all ok={ok})");
+    if !ok {
+        return "Não deu para limpar a memória".into();
+    }
+    let livre = if depois >= 1024 { format!("{:.1} GB", depois as f64 / 1024.0).replace('.', ",") } else { format!("{depois} MB") };
+    format!("Memória limpa: liberou {} MB · livre {livre}", depois.saturating_sub(antes))
+}
+
 /// Apaga uma música do pendrive/HD (menu de segurar no browser). Primeiro do jeito normal (o app
 /// tem a permissão de escrita); se o Android recusar, como root pelo serviço `autorun` da iMotor
 /// (o `messi` pode estar ocupado com o ajudante do celular). Volta quando o arquivo sumiu.

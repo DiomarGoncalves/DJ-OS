@@ -389,6 +389,15 @@ fn decode(path: &Path) -> Result<(Vec<f32>, f64, String, String), String> {
 ///
 /// Só funciona com formatos que dizem o tamanho (MP3 com cabeçalho, FLAC, M4A, WAV...); nos
 /// outros devolve erro e quem chamou abre do jeito normal.
+/// Disco USB saindo (aviso do Android antes de desmontar): quem lê música de disco USB por trás
+/// solta o arquivo, senão o Android mata o app. A música fica tocando até onde já abriu.
+pub static DISCO_SAINDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pendrive/SSD/HD ligado na USB (não a memória do aparelho nem o disco do PC).
+pub fn disco_usb(p: &Path) -> bool {
+    (p.starts_with("/storage") && !p.starts_with("/storage/emulated")) || p.starts_with("/media") || p.starts_with("/run/media")
+}
+
 pub fn abrir_aos_poucos(path: &Path, cached: Cached, ate: f64, depois: Option<Box<dyn FnOnce(&Arc<Track>, Vec<f32>) + Send>>) -> Result<Arc<Track>, String> {
     let mut a = Abridor::new(path)?;
     let n = a.total.ok_or("o arquivo não diz o tamanho")? as usize;
@@ -449,6 +458,7 @@ pub fn abrir_aos_poucos(path: &Path, cached: Cached, ate: f64, depois: Option<Bo
         return Ok(t);
     }
     let t2 = t.clone();
+    let usb = disco_usb(path);
     std::thread::Builder::new()
         .name("abrindo".into())
         .spawn(move || {
@@ -456,6 +466,9 @@ pub fn abrir_aos_poucos(path: &Path, cached: Cached, ate: f64, depois: Option<Bo
             let mut w = w;
             let mut passo = 0usize;
             while !acabou {
+                if usb && DISCO_SAINDO.load(Ordering::Relaxed) {
+                    break;
+                }
                 match a.proximo(false, &mut |l, r| escreve(p, &mut w, l, r)) {
                     Ok(true) => {}
                     _ => acabou = true,

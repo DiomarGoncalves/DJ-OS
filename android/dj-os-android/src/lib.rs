@@ -131,6 +131,8 @@ fn android_main(android: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("djos"));
     // eprintln! do DJ OS (o registro dele) também vai para o logcat.
     redirecionar_stderr();
+    // Disco USB saindo com arquivo aberto: o Android avisa antes de matar o app.
+    library::segurar_saida_de_disco();
     // Dados do DJ OS (~/DJOS) na pasta do app no armazenamento: dá para ver e copiar sem root.
     if let Some(p) = android.external_data_path() {
         std::env::set_var("HOME", &p);

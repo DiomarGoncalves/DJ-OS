@@ -217,6 +217,9 @@ pub fn start_analyzer(index: Arc<Mutex<Index>>, counter: Arc<AtomicU64>, snap: S
                 let paths: Vec<PathBuf> = index.lock().entries.iter().map(|(_, t)| t.path.clone()).collect();
                 let mut did = 0;
                 for p in paths {
+                    if crate::library::disco_saindo() {
+                        break; // disco USB saindo: solta os arquivos dele
+                    }
                     if failed.contains(&p) {
                         continue;
                     }

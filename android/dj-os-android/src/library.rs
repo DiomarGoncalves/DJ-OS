@@ -197,6 +197,46 @@ fn tem_musica(p: &Path, fundo: usize) -> bool {
     fundo > 0 && sub.iter().any(|s| tem_musica(s, fundo - 1))
 }
 
+/// Disco USB saindo: antes de desmontar, o Android (vold) manda SIGINT a quem tem arquivo aberto
+/// nele e, se continuar aberto, mata o app 5 s depois. O aviso é segurado e tudo o que lê o disco
+/// por trás (índice, BPM da lista, análise) para e fecha os arquivos.
+use dj_os_analise::track::{disco_usb, DISCO_SAINDO};
+
+pub fn disco_saindo() -> bool {
+    DISCO_SAINDO.load(Ordering::Relaxed)
+}
+
+/// Chamado uma vez ao abrir o app (só no Android: no PC o Ctrl+C continua fechando).
+pub fn segurar_saida_de_disco() {
+    #[cfg(target_os = "android")]
+    {
+        extern "C" fn aviso(_: libc::c_int) {
+            DISCO_SAINDO.store(true, Ordering::Relaxed);
+        }
+        unsafe {
+            libc::signal(libc::SIGINT, aviso as *const () as libc::sighandler_t);
+        }
+    }
+}
+
+/// Roda `f` numa linha separada e espera no máximo `ms`. Um disco USB recém-ligado (exFAT, lido
+/// pela FUSE da central enquanto o Android cataloga tudo) chega a ficar segundos sem responder,
+/// e a tela não pode parar esperando: com 5 s sem responder a um toque o Android fecha o app.
+/// Demorou: devolve o canal, e a resposta chega depois.
+fn com_prazo<T: Send + 'static>(ms: u64, f: impl FnOnce() -> T + Send + 'static) -> Result<T, std::sync::mpsc::Receiver<T>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ok = std::thread::Builder::new().name("ler-disco".into()).spawn(move || {
+        let _ = tx.send(f());
+    });
+    if ok.is_err() {
+        return Err(rx);
+    }
+    match rx.recv_timeout(Duration::from_millis(ms)) {
+        Ok(v) => Ok(v),
+        Err(_) => Err(rx),
+    }
+}
+
 fn list_dirs(p: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(p)
         // O tipo vem junto com a lista da pasta (sem consultar o disco de novo para cada uma);
@@ -215,6 +255,15 @@ fn juntar_musicas(p: &Path, v: &mut Vec<TrackEntry>, fundo: usize) {
         for d in list_dirs(p) {
             juntar_musicas(&d, v, fundo - 1);
         }
+    }
+}
+
+/// Músicas de um item da árvore que vêm do disco (pasta, playlist .m3u, rekordbox).
+fn tracks_da_pasta(kind: NodeKind, path: &Path) -> Vec<TrackEntry> {
+    match kind {
+        NodeKind::M3u => ler_m3u(path).iter().map(|p| TrackEntry::from_path(p)).collect(),
+        NodeKind::RbRoot | NodeKind::RbFolder(_) | NodeKind::RbPlaylist(_) => rb_tracks(path, kind),
+        _ => list_tracks(path),
     }
 }
 
@@ -337,18 +386,22 @@ fn scan_index(index: Arc<Mutex<Index>>, roots: Vec<PathBuf>, gen: Arc<AtomicU64>
             let mut entries = Vec::new();
             let mut stack: Vec<(PathBuf, usize)> = roots.into_iter().map(|r| (r, 0)).collect();
             while let Some((dir, depth)) = stack.pop() {
-                if gen.load(Ordering::Relaxed) != my_gen {
-                    return; // outra varredura começou (pendrive trocado)
+                if gen.load(Ordering::Relaxed) != my_gen || disco_saindo() {
+                    return; // outra varredura começou (pendrive trocado) ou o disco está saindo
                 }
                 let Ok(rd) = std::fs::read_dir(&dir) else { continue };
                 for e in rd.flatten() {
+                    if disco_saindo() {
+                        return;
+                    }
                     let p = e.path();
                     if is_hidden(&p) {
                         continue;
                     }
                     if p.is_dir() {
                         // Pastas "records" (gravações do set) ficam fora da pesquisa e da análise.
-                        if depth < 12 && p.file_name().is_none_or(|n| n != "records") {
+                        // "DJOS" num disco: análises do DJ OS do PC (milhares de arquivos, sem música).
+                        if depth < 12 && p.file_name().is_none_or(|n| n != "records" && n != "DJOS") {
                             stack.push((p, depth + 1));
                         }
                     } else if is_audio(&p) {
@@ -400,6 +453,12 @@ pub struct Library {
     scan_gen: Arc<AtomicU64>,
     last_check: Instant,
     sources_sig: Vec<PathBuf>,
+    /// Conferência das unidades feita por trás (a cada 2 s).
+    /// Quando chegou o aviso de disco saindo (se o disco não saiu, o índice volta depois).
+    saindo_desde: Option<Instant>,
+    fontes_rx: Option<std::sync::mpsc::Receiver<Vec<(String, PathBuf)>>>,
+    /// Músicas da pasta aberta que o disco ainda não entregou (ficou para depois de `com_prazo`).
+    lista_rx: Option<((NodeKind, PathBuf), std::sync::mpsc::Receiver<Vec<TrackEntry>>)>,
     /// Músicas tocadas nesta noite (em ordem) e o conjunto para marcar com ✓ nas listas.
     pub history: Vec<TrackEntry>,
     pub played: std::collections::HashSet<PathBuf>,
@@ -543,6 +602,9 @@ impl Library {
             scan_gen: Arc::new(AtomicU64::new(0)),
             last_check: Instant::now(),
             sources_sig: Vec::new(),
+            fontes_rx: None,
+            saindo_desde: None,
+            lista_rx: None,
             history: Vec::new(),
             played: Default::default(),
             generation: 0,
@@ -566,7 +628,10 @@ impl Library {
     }
 
     fn node(name: String, path: PathBuf, depth: usize, kind: NodeKind) -> Node {
-        let has_children = !kind.is_virtual() && kind != NodeKind::M3u && (!list_dirs(&path).is_empty() || !list_m3u(&path).is_empty() || crate::rekordbox::is_export(&path));
+        // Raiz de disco USB: sem ler o disco (pode estar ocupado logo que entra); a seta aparece
+        // e as pastas são lidas ao abrir.
+        let has_children = (kind == NodeKind::Source && disco_usb(&path))
+            || !kind.is_virtual() && kind != NodeKind::M3u && (!list_dirs(&path).is_empty() || !list_m3u(&path).is_empty() || crate::rekordbox::is_export(&path));
         Node { name, path, depth, kind, expanded: false, has_children }
     }
 
@@ -593,7 +658,12 @@ impl Library {
 
     /// Recria a árvore com as unidades atuais e reindexa as músicas.
     fn reload_sources(&mut self) {
-        let src = sources();
+        self.reload_sources_com(sources());
+    }
+
+    fn reload_sources_com(&mut self, src: Vec<(String, PathBuf)>) {
+        DISCO_SAINDO.store(false, Ordering::Relaxed);
+        self.saindo_desde = None;
         self.generation += 1;
         self.sources_sig = src.iter().map(|(_, p)| p.clone()).collect();
         let virtuals: Vec<Node> = self.folders.iter().filter(|n| n.kind.is_virtual()).cloned().collect();
@@ -621,11 +691,46 @@ impl Library {
         if self.tracks_for.as_ref() == Some(&key) {
             return;
         }
-        self.tracks_base = self.node_tracks(n);
+        self.lista_rx = None;
+        let lidas = match n.kind {
+            NodeKind::Search | NodeKind::History | NodeKind::Combina | NodeKind::Fila => self.node_tracks(n),
+            kind => {
+                let path = n.path.clone();
+                match com_prazo(300, move || tracks_da_pasta(kind, &path)) {
+                    Ok(v) => v,
+                    Err(rx) => {
+                        // O disco está demorando: a lista fica vazia e o `tick` põe as músicas
+                        // quando chegarem.
+                        self.lista_rx = Some((key.clone(), rx));
+                        Vec::new()
+                    }
+                }
+            }
+        };
+        self.tracks_base = lidas;
         self.tracks = self.lista_mostrada();
         self.track_sel = 0;
         self.tracks_for = Some(key);
         self.pedir_bpm(false);
+    }
+
+    /// Músicas que o disco entregou depois (pasta lenta).
+    fn receber_lista(&mut self) {
+        let Some((key, rx)) = &self.lista_rx else { return };
+        match rx.try_recv() {
+            Ok(v) => {
+                let ainda = self.tracks_for.as_ref() == Some(key);
+                self.lista_rx = None;
+                if ainda {
+                    self.tracks_base = v;
+                    self.tracks = self.lista_mostrada();
+                    self.track_sel = 0;
+                    self.pedir_bpm(false);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.lista_rx = None,
+        }
     }
 
     /// Lê por trás (prioridade baixa) o BPM e o tom guardados das músicas da lista; o `tick`
@@ -645,7 +750,7 @@ impl Library {
             let mut lote = Vec::new();
             let mut enviado = Instant::now();
             for p in paths {
-                if gen.load(Ordering::Relaxed) != my {
+                if gen.load(Ordering::Relaxed) != my || disco_saindo() {
                     return;
                 }
                 if let Some(k) = crate::store::peek(&p) {
@@ -701,9 +806,7 @@ impl Library {
             NodeKind::History => self.history.iter().rev().cloned().collect(),
             NodeKind::Combina => self.combina.clone(),
             NodeKind::Fila => self.prepare.clone(),
-            NodeKind::M3u => ler_m3u(&n.path).iter().map(|p| TrackEntry::from_path(p)).collect(),
-            NodeKind::RbRoot | NodeKind::RbFolder(_) | NodeKind::RbPlaylist(_) => rb_tracks(&n.path, n.kind),
-            _ => list_tracks(&n.path),
+            _ => tracks_da_pasta(n.kind, &n.path),
         }
     }
 
@@ -736,13 +839,42 @@ impl Library {
             self.pedir_bpm(true);
         }
         self.receber_bpm();
-        if self.last_check.elapsed() < Duration::from_secs(2) {
+        self.receber_lista();
+        if disco_saindo() {
+            match self.saindo_desde {
+                None => {
+                    log::info!("disco USB saindo: leitura do disco parada");
+                    self.saindo_desde = Some(Instant::now());
+                }
+                // Avisou e o disco não saiu: volta a indexar.
+                Some(t) if t.elapsed() > Duration::from_secs(15) => self.reload_sources(),
+                _ => {}
+            }
+        }
+        if let Some(rx) = &self.fontes_rx {
+            match rx.try_recv() {
+                Ok(src) => {
+                    self.fontes_rx = None;
+                    let now: Vec<PathBuf> = src.iter().map(|(_, p)| p.clone()).collect();
+                    if now != self.sources_sig {
+                        self.reload_sources_com(src);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.fontes_rx = None,
+            }
+        }
+        if self.fontes_rx.is_some() || self.last_check.elapsed() < Duration::from_secs(2) {
             return;
         }
         self.last_check = Instant::now();
-        let now: Vec<PathBuf> = sources().into_iter().map(|(_, p)| p).collect();
-        if now != self.sources_sig {
-            self.reload_sources();
+        // Por trás: a memória do aparelho também passa pela FUSE, que fica ocupada quando um
+        // disco grande entra.
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("unidades".into()).spawn(move || {
+            let _ = tx.send(sources());
+        }).is_ok() {
+            self.fontes_rx = Some(rx);
         }
     }
 
@@ -837,7 +969,9 @@ impl Library {
             self.folders.drain(i + 1..end);
             self.folders[i].expanded = false;
         } else {
-            let children = Self::children(&n);
+            // Disco ocupado: não abre agora (tocar de novo depois), mas a tela não trava.
+            let alvo = n.clone();
+            let Ok(children) = com_prazo(1500, move || Self::children(&alvo)) else { return };
             self.folders.splice(i + 1..i + 1, children);
             self.folders[i].expanded = true;
         }
@@ -865,6 +999,9 @@ impl Library {
                 return;
             }
             self.open_selected();
+            if !self.folders[i].expanded {
+                return; // o disco não respondeu a tempo
+            }
         }
     }
 

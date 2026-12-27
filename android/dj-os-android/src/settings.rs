@@ -365,6 +365,8 @@ pub enum Action {
     Restart,
     PowerOff,
     ModoCentral,
+    /// Fecha os apps parados em segundo plano (memória da central).
+    LimparMemoria,
     Vinyl,
     PitchRange,
     XfCurve,
@@ -761,6 +763,7 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             v.push(Row::Item { label: "Analisar todas as músicas (BPM, tom, volume)".into(), value: value.into(), action: Action::AnalyzeAll });
             if cfg!(target_os = "android") {
                 let (agora, outro) = if crate::modo::modo_dj() { ("DJ (só o DJ OS)", "multimídia") } else { ("MULTIMÍDIA (Android)", "DJ") };
+                v.push(Row::Item { label: "Limpar memória (fecha os apps parados em segundo plano)".into(), value: "LIMPAR".into(), action: Action::LimparMemoria });
                 v.push(Row::Info("Modo DJ: a central liga direto no DJ OS e os outros apps ficam desligados. Multimídia: volta o Android normal.".into()));
                 v.push(Row::Item { label: "Modo da central".into(), value: confirm(&Action::ModoCentral, format!("{agora} · trocar para {outro}")), action: Action::ModoCentral });
             }
@@ -1069,6 +1072,15 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
         Action::FwSearch => {
             drop(a);
             crate::firmware::search(shared);
+            return;
+        }
+        Action::LimparMemoria => {
+            drop(a);
+            let shared = shared.clone();
+            let _ = std::thread::Builder::new().name("limpar-memoria".into()).spawn(move || {
+                let msg = crate::modo::limpar_memoria();
+                shared.lock().toast(msg);
+            });
             return;
         }
         Action::FwInstall(_) | Action::Restart | Action::PowerOff | Action::AprenderApagar | Action::LimparFila | Action::ModoCentral => return,
