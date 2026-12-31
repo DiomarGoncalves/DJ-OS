@@ -124,6 +124,14 @@ pub enum Cmd {
     PreviewDetach,
     /// Para onde vai o som do celular: um deck (no lugar da música) ou `None` = master ambiente.
     LineInRoute(Option<usize>),
+    /// Máquinas de efeito (telas RMX 1000 e IGNITE): o estado inteiro dos controles.
+    Rmx(crate::engine::rmx::Params),
+    /// Pad de bateria tocado numa máquina (0 ou 1).
+    RmxPad { maq: usize, som: usize },
+    /// Apaga do OVERDUB o que foi gravado com este som.
+    RmxApagar { maq: usize, som: usize },
+    /// Som próprio num pad (`None` = o de fábrica).
+    RmxSom { maq: usize, som: usize, track: Option<Arc<Track>> },
 }
 
 /// Envio de comandos (várias origens: interface, controladora, carregador).
@@ -210,6 +218,7 @@ pub struct Snapshot {
     /// Menor ganho do limitador do master desde a última leitura (1 = não está limitando).
     pub master_limit: f32,
     pub sampler_playing: [bool; SAMPLER_SLOTS],
+    pub rmx: crate::engine::rmx::Retrato,
     pub sample_rate: f64,
 }
 

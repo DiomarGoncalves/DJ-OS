@@ -66,6 +66,10 @@ pub struct Settings {
     pub master_fixo: bool,
     /// Efeitos como no mapeamento de fábrica da REV1 (Serato/VirtualDJ): 3 por lado.
     pub fx_rev1: bool,
+    /// Com os 3 por lado: deixa ligar mais de um ao mesmo tempo (ex.: ECHO + FLANGER).
+    pub fx_juntos: bool,
+    /// RMX 1000 e IGNITE: deixa ligar mais de um efeito ao mesmo tempo.
+    pub rmx_misturar: bool,
     /// Onde gravar o set: índice em `record::TARGETS`.
     pub rec_target: usize,
     /// Tela principal com os 4 decks (senão, os 2 da frente).
@@ -129,6 +133,8 @@ impl Default for Settings {
             fone_limite: if cfg!(target_os = "android") { 50 } else { 100 },
             master_fixo: false,
             fx_rev1: false,
+            fx_juntos: false,
+            rmx_misturar: false,
             rec_target: 0,
             four_decks: true,
             eq_iso: true,
@@ -195,6 +201,8 @@ impl Settings {
                 "fone_limite" => s.fone_limite = v.parse::<usize>().map_or(s.fone_limite, |n| n.clamp(50, 100)),
                 "master_so_na_controladora" => s.master_fixo = v == "sim",
                 "efeitos_rev1" => s.fx_rev1 = v == "sim",
+                "efeitos_juntos" => s.fx_juntos = v == "sim",
+                "rmx_misturar" => s.rmx_misturar = v == "sim",
                 "gravar_em" => s.rec_target = num(crate::record::TARGETS.len()).unwrap_or(0),
                 "quatro_decks" => s.four_decks = v == "sim",
                 "eq_isolador" => s.eq_iso = v != "nao",
@@ -241,7 +249,7 @@ impl Settings {
              volume_ambiente={}\nabaixar_ambiente={}\nmodo_leve={}\ncelular_bt={}\nganho_automatico={}\ngravar_em={}\nquatro_decks={}\n\
              eq_isolador={}\ncurva_fader={}\nlado_crossfader={}\nfone_dividido={}\nslip={}\n\
              browser_novo={}\nbrowser_bpm={}\nbrowser_tom={}\nbrowser_previa={}\nbrowser_letra={}\nbrowse_gira={}\nbuffer_som={}\nsaida_som={}\nsaida_som_nome={}\nskin={}\n\
-             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\nfone_reforco={}\nfone_limite={}\n",
+             quantize={}\ntrava_load={}\naviso_fim={}\nplay_na_batida={}\nmostrar_fila={}\nmaster_reforco={}\nmaster_so_na_controladora={}\nefeitos_rev1={}\nfone_reforco={}\nfone_limite={}\nrmx_misturar={}\nefeitos_juntos={}\n",
             yn(self.vinyl),
             self.pitch_range,
             self.xf_curve,
@@ -280,7 +288,9 @@ impl Settings {
             yn(self.master_fixo),
             yn(self.fx_rev1),
             yn(self.fone_reforco),
-            self.fone_limite
+            self.fone_limite,
+            yn(self.rmx_misturar),
+            yn(self.fx_juntos)
         )
     }
 
@@ -359,6 +369,7 @@ pub enum Action {
     FoneLimite,
     MasterFixo,
     FxRev1,
+    RmxMisturar,
     RecTarget,
     FwSearch,
     FwInstall(std::path::PathBuf),
@@ -685,7 +696,16 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             v.push(Row::Item { label: "Trava do LOAD (deck no ar)".into(), value: if s.trava_load { "LIGADA" } else { "DESLIGADA" }.into(), action: Action::TravaLoad });
             let fim = FIM_AVISOS[s.fim_aviso.min(FIM_AVISOS.len() - 1)];
             v.push(Row::Item { label: "Aviso de fim da música".into(), value: if fim == 0 { "DESLIGADO".into() } else { format!("{fim} s ANTES") }, action: Action::FimAviso });
-            v.push(Row::Item { label: "Efeitos como na REV1 de fábrica (3 por lado)".into(), value: if s.fx_rev1 { "LIGADO" } else { "DESLIGADO" }.into(), action: Action::FxRev1 });
+            let fx = match (s.fx_rev1, s.fx_juntos) {
+                (false, _) => "1 POR LADO",
+                (true, false) => "3, UM POR VEZ",
+                (true, true) => "3, JUNTOS",
+            };
+            v.push(Row::Item { label: "Efeitos nos botões FX 1/2/3".into(), value: fx.into(), action: Action::FxRev1 });
+            if s.fx_rev1 && s.fx_juntos {
+                v.push(Row::Info("Juntos: acenda em FX 1, 2 e 3 os que quer (ex.: ECHO + FLANGER); a alavanca liga todos os acesos".into()));
+            }
+            v.push(Row::Item { label: "RMX 1000 e IGNITE: misturar efeitos".into(), value: if s.rmx_misturar { "LIGADO" } else { "DESLIGADO" }.into(), action: Action::RmxMisturar });
             v.push(Row::Item { label: "Girar o BROWSE na tela principal".into(), value: BROWSE_GIRA[s.browse_gira].into(), action: Action::BrowseGira });
             v.push(Row::Info("Segurar o BROWSE e girar: zoom da waveform. No modo zoom, o browser abre apertando o BROWSE ou SHIFT + BROWSE".into()));
             v.push(Row::Info("Slip: scratch, backspin e loop por cima da música; ao soltar, ela volta onde estaria".into()));
@@ -693,6 +713,7 @@ pub fn rows_for(app: &AppState, tab: Tab) -> Vec<Row> {
             v.push(Row::Info("Play na batida: dar PLAY com o outro deck tocando já entra na batida dele (anda até meia batida)".into()));
             v.push(Row::Info("Trava do LOAD: com o deck tocando no ar, o LOAD não troca a música (pare o deck, ou feche o fader ou o crossfader dele)".into()));
             v.push(Row::Info("Efeitos da REV1 de fábrica: FX 1/2/3 escolhem um dos 3 efeitos (acende só ele); SHIFT + FX 1 troca o tipo do escolhido; SHIFT + FX 2/3 muda a batida dele; BROWSE segurando FX 1/2/3 troca cada um".into()));
+            v.push(Row::Info("Misturar efeitos: desligado, vale um efeito por vez (tocar em outro troca). Ligado, o novo entra junto; o que pisca é o que o knob controla. Se o som estiver usando processador demais, o novo não entra".into()));
             let left = crate::midi::log_left();
             let value = if left > 0 { format!("GRAVANDO ({}:{:02})", left / 60, left % 60) } else { "DESLIGADO".into() };
             v.push(Row::Item { label: "Registrar os botões (diagnóstico, 5 min)".into(), value, action: Action::MidiLog });
@@ -1050,7 +1071,20 @@ pub fn activate(shared: &SharedApp, cmd: &CmdTx) {
             a.settings.fone_limite = if n <= 60 { 100 } else { (n - 4).max(60) };
         }
         Action::MasterFixo => a.settings.master_fixo = !a.settings.master_fixo,
-        Action::FxRev1 => a.settings.fx_rev1 = !a.settings.fx_rev1,
+        // 1 por lado → 3, um por vez → 3, juntos → 1 por lado.
+        Action::FxRev1 => {
+            let s = &mut a.settings;
+            (s.fx_rev1, s.fx_juntos) = match (s.fx_rev1, s.fx_juntos) {
+                (false, _) => (true, false),
+                (true, false) => (true, true),
+                (true, true) => (false, false),
+            };
+            if !s.fx_rev1 {
+                a.fx_sel = [[true, false, false]; 2];
+                a.fx_ultimo = [0; 2];
+            }
+        }
+        Action::RmxMisturar => a.settings.rmx_misturar = !a.settings.rmx_misturar,
         Action::RecTarget => a.settings.rec_target = next(a.settings.rec_target, crate::record::TARGETS.len()),
         Action::PhoneIn => {
             a.settings.phone_in = next(a.settings.phone_in, crate::phone::ROUTES.len());
@@ -1247,6 +1281,8 @@ mod tests {
             fone_limite: 80,
             master_fixo: true,
             fx_rev1: true,
+            fx_juntos: true,
+            rmx_misturar: true,
             rec_target: 2,
             four_decks: true,
             eq_iso: false,

@@ -93,8 +93,8 @@ fn layers(l: f32, m: f32, h: f32) -> [f32; 3] {
 }
 
 // ---- fonte condensada (Noto Sans Condensed, licença OFL, em assets/fonts) ----
-const FONT_REG: &str = "cond";
-const FONT_BOLD: &str = "cond-bold";
+pub(super) const FONT_REG: &str = "cond";
+pub(super) const FONT_BOLD: &str = "cond-bold";
 
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -341,7 +341,7 @@ impl DjOsApp {
 
     /// Painel do deck embaixo: título, tempo restante, pitch, BPM e a música inteira (mini-onda).
     #[allow(clippy::too_many_arguments)]
-    fn draw_deck_panel(&mut self, ui: &mut egui::Ui, p: &Painter, r: Rect, d: usize, t: Option<Arc<Track>>, s: &DeckSnap, compact: bool, front: bool) {
+    pub(super) fn draw_deck_panel(&mut self, ui: &mut egui::Ui, p: &Painter, r: Rect, d: usize, t: Option<Arc<Track>>, s: &DeckSnap, compact: bool, front: bool) {
         // Aviso de fim da música (como nas CDJs): o painel pisca em vermelho.
         let fim = crate::midi::mapa::perto_do_fim(&self.app.lock(), s);
         let aceso = fim && piscando(ui);

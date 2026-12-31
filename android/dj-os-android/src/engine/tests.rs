@@ -1555,6 +1555,38 @@ fn tempos_do_show(r: &mut Rig) -> Vec<(&'static str, f64, f64)> {
     // aparecem (o poco do show de 13/11 vinha daqui). 80 s de som.
     medir(r, 940);
     res.push(("parado 10-80 s depois", medir(r, 6580), 4.0));
+    // Keylock com pitch de novo (música do começo: a de teste tem 30 s) mais a máquina de efeitos,
+    // com os dois REVERB do IGNITE: o par mais pesado com "misturar efeitos" desligado.
+    for d in 0..2 {
+        r.send(Cmd::Load { deck: d, track: track(128.0) });
+        r.send(Cmd::Keylock { deck: d, on: true });
+        r.send(Cmd::Tempo { deck: d, v: 0.8 });
+        r.send(Cmd::FxActive { deck: d, slot: 0, on: true });
+        r.send(Cmd::Play(d));
+    }
+    let mut p = super::rmx::Params::default();
+    p.iso2[1] = super::rmx::Faixas { on: true, v: [0.8; 3], sub: 0.7 };
+    p.alav[1] = super::rmx::Alavancas { on: true, v: [true; 3], sub: 0.7 };
+    r.send(Cmd::Rmx(p));
+    medir(r, 50);
+    res.push(("keylock com pitch e IGNITE", medir(r, 400), 50.0));
+    // Botões FX com "3, JUNTOS": keylock com pitch mais ECHO + FLANGER nos dois decks e, por fim,
+    // também o REVERB.
+    r.send(Cmd::Rmx(super::rmx::Params::default()));
+    for d in 0..2 {
+        for (slot, kind) in [(0, FxKind::Echo), (1, FxKind::Flanger), (2, FxKind::Reverb)] {
+            r.send(Cmd::FxKind { deck: d, slot, kind });
+            r.send(Cmd::FxLevel { deck: d, slot, v: 0.6 });
+            r.send(Cmd::FxActive { deck: d, slot, on: slot < 2 });
+        }
+    }
+    medir(r, 250);
+    res.push(("keylock, ECHO + FLANGER juntos", medir(r, 300), 50.0));
+    for d in 0..2 {
+        r.send(Cmd::FxActive { deck: d, slot: 2, on: true });
+    }
+    medir(r, 20);
+    res.push(("keylock, 3 efeitos juntos", medir(r, 300), 50.0));
     res
 }
 

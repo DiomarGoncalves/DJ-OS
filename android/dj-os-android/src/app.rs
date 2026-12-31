@@ -84,6 +84,12 @@ pub struct AppState {
     /// Modo REV1 original: efeitos escolhidos (botões FX 1/2/3 acesos) e alavanca de cada lado.
     pub fx_sel: [[bool; crate::shared::FX_SLOTS]; 2],
     pub fx_lever: [bool; 2],
+    /// Último efeito aceso de cada lado: é nele que SHIFT + FX mexe (tipo e batida).
+    pub fx_ultimo: [usize; 2],
+    /// Quanto do processador o som está usando (%), medido pela tela a cada meio segundo.
+    pub carga: f32,
+    /// Medidas seguidas no limite.
+    carga_cheia: u8,
     pub pad_mode: [PadMode; NUM_DECKS],
     pub shift: bool,
     pub master_cue: bool,
@@ -129,6 +135,14 @@ pub struct AppState {
     pub audio_status: String,
 }
 
+/// Com efeitos juntos: acima de `CARGA_MAX` não entra mais um; acima de `CARGA_SOLTA` os extras saem.
+pub const CARGA_MAX: f32 = 85.0;
+pub const CARGA_SOLTA: f32 = 93.0;
+/// Peso de um efeito a mais num deck, em % do processador. Medido na central em 29/12 com keylock e
+/// pitch nos dois decks (bloco de 10,7 ms): 7,97 ms; com FLANGER a mais em cada deck 9,80 (8,5% por
+/// deck); com o REVERB também 10,67 (4% por deck). Vale o mais pesado.
+pub const PESO_FX: f32 = 9.0;
+
 impl AppState {
     pub fn new() -> Self {
         let settings = crate::settings::Settings::load();
@@ -140,6 +154,9 @@ impl AppState {
             fx_pick_slot: [0, 0],
             fx_sel: [[true, false, false]; 2],
             fx_lever: [false, false],
+            fx_ultimo: [0, 0],
+            carga: 0.0,
+            carga_cheia: 0,
             pad_mode: [PadMode::HotCue; NUM_DECKS],
             shift: false,
             master_cue: false,
@@ -228,6 +245,25 @@ impl AppState {
             }
             Err(e) => self.toast(format!("Não apagou: {e}")),
         }
+    }
+
+    /// Medida nova do processador. No limite por 1 s com efeitos juntos, fica só o último de cada
+    /// lado: melhor perder um efeito do que o som picotar.
+    pub fn mediu_carga(&mut self, carga: f32, cmd: &CmdTx) {
+        self.carga = carga;
+        self.carga_cheia = if carga > CARGA_SOLTA { self.carga_cheia + 1 } else { 0 };
+        let juntos = |u: usize| self.fx_lever[u] && self.fx_sel[u].iter().filter(|s| **s).count() > 1;
+        if self.carga_cheia < 2 || !(juntos(0) || juntos(1)) {
+            return;
+        }
+        self.carga_cheia = 0;
+        for u in 0..2 {
+            for slot in (0..crate::shared::FX_SLOTS).filter(|&i| i != self.fx_ultimo[u]) {
+                cmd.send(Cmd::FxActive { deck: self.side[u], slot, on: false });
+            }
+            self.fx_sel[u] = std::array::from_fn(|i| i == self.fx_ultimo[u]);
+        }
+        self.toast("Processador no limite: ficou só o último efeito, para o som não falhar".to_string());
     }
 
     /// Confirma as escolhas de efeito que ficaram paradas por `FX_PICK_DELAY`.

@@ -7,7 +7,7 @@
 //! Canais MIDI: 0-3 decks, 4 FX1 (lado esquerdo), 5 FX2 (lado direito), 6 browser/mixer,
 //! 7-14 pads (deck 1, deck 1 + SHIFT, deck 2, deck 2 + SHIFT...).
 
-use crate::app::{Loader, PadMode, SharedApp};
+use crate::app::{Loader, PadMode, SharedApp, CARGA_MAX, PESO_FX};
 use crate::engine::fx::{beats_label, step_beats};
 use crate::shared::{Cmd, CmdTx, SharedSnap, Snapshot, FX_SLOTS, NUM_DECKS};
 use std::time::{Duration, Instant};
@@ -471,16 +471,32 @@ impl Rev1 {
     /// Modo REV1 original (mapeamento de fábrica, como no VirtualDJ): 3 efeitos por lado, um por
     /// vez. FX 1/2/3 escolhem qual (atalho rápido: acende só o escolhido); SHIFT + FX 1 troca o
     /// tipo do efeito escolhido; SHIFT + FX 2 / FX 3 diminuem / aumentam a batida dele.
+    /// Com `fx_juntos`, FX 1/2/3 acendem e apagam cada um: a alavanca liga todos os acesos e SHIFT
+    /// mexe no último que foi aceso.
     fn fx_note_rev1(&mut self, u: usize, note: u8, down: bool) {
         let d = self.fx_deck(u);
-        let sel = self.app.lock().fx_sel[u];
-        let atual = (0..FX_SLOTS).find(|&i| sel[i]).unwrap_or(0);
+        let (sel, ultimo, juntos, carga) = {
+            let a = self.app.lock();
+            (a.fx_sel[u], a.fx_ultimo[u], a.settings.fx_juntos, a.carga)
+        };
+        let atual = if juntos && sel[ultimo] { ultimo } else { (0..FX_SLOTS).find(|&i| sel[i]).unwrap_or(0) };
         match note {
             // Alavanca: liga o efeito escolhido; ao voltar ao centro desliga os três.
             0x50 | 0x66 | 0x47..=0x49 => {
                 self.app.lock().fx_lever[u] = down;
                 if down {
                     self.send(Cmd::FxActive { deck: d, slot: atual, on: true });
+                    // Os outros acesos entram enquanto couber no processador.
+                    let mut usa = carga + PESO_FX;
+                    for slot in (0..FX_SLOTS).filter(|&i| juntos && sel[i] && i != atual) {
+                        usa += PESO_FX;
+                        if usa > CARGA_MAX {
+                            self.apaga_fx(u, slot);
+                            self.app.lock().toast("Sem folga no processador para tantos efeitos juntos".to_string());
+                        } else {
+                            self.send(Cmd::FxActive { deck: d, slot, on: true });
+                        }
+                    }
                 } else {
                     for slot in 0..FX_SLOTS {
                         self.send(Cmd::FxActive { deck: d, slot, on: false });
@@ -491,12 +507,16 @@ impl Rev1 {
             // sai, deixando a cauda do eco/reverb).
             0x70..=0x72 if down => {
                 let slot = (note - 0x70) as usize;
+                if juntos {
+                    return self.fx_junta(u, d, slot, sel, carga);
+                }
                 if slot == atual {
                     return;
                 }
                 let lever = {
                     let mut a = self.app.lock();
                     a.fx_sel[u] = std::array::from_fn(|i| i == slot);
+                    a.fx_ultimo[u] = slot;
                     a.fx_lever[u]
                 };
                 self.send(Cmd::FxLevel { deck: d, slot, v: self.fx_knob[u] });
@@ -516,6 +536,43 @@ impl Rev1 {
                 self.app.lock().toast(format!("Deck {} · {} {}", d + 1, f.kind.name(), beats_label(beats)));
             }
             _ => {}
+        }
+    }
+
+    /// Efeitos juntos: FX 1/2/3 acende ou apaga o efeito (um fica sempre aceso). Com a alavanca
+    /// ligada, entra e sai na hora.
+    fn fx_junta(&mut self, u: usize, d: usize, slot: usize, sel: [bool; FX_SLOTS], carga: f32) {
+        let lever = self.app.lock().fx_lever[u];
+        if sel[slot] {
+            if sel.iter().filter(|s| **s).count() > 1 {
+                self.apaga_fx(u, slot);
+                if lever {
+                    self.send(Cmd::FxActive { deck: d, slot, on: false });
+                }
+            }
+            return;
+        }
+        if lever && carga + PESO_FX > CARGA_MAX {
+            self.app.lock().toast(format!("Sem folga para mais um efeito (som usando {carga:.0}% do processador)"));
+            return;
+        }
+        {
+            let mut a = self.app.lock();
+            a.fx_sel[u][slot] = true;
+            a.fx_ultimo[u] = slot;
+            a.carga += if lever { PESO_FX } else { 0.0 }; // conta já, até a próxima medida
+        }
+        self.send(Cmd::FxLevel { deck: d, slot, v: self.fx_knob[u] });
+        if lever {
+            self.send(Cmd::FxActive { deck: d, slot, on: true });
+        }
+    }
+
+    fn apaga_fx(&mut self, u: usize, slot: usize) {
+        let mut a = self.app.lock();
+        a.fx_sel[u][slot] = false;
+        if a.fx_ultimo[u] == slot {
+            a.fx_ultimo[u] = (0..FX_SLOTS).find(|&i| a.fx_sel[u][i]).unwrap_or(0);
         }
     }
 

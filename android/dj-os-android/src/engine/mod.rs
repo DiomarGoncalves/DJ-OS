@@ -5,6 +5,7 @@ pub use dj_os_analise::dsp;
 pub mod fx;
 pub mod keylock;
 pub mod plate;
+pub mod rmx;
 #[cfg(test)]
 mod tests;
 
@@ -81,6 +82,8 @@ pub struct Engine {
     ambient_gain: Smooth,
     master_delay: dsp::DelayLine,
     master_delay_samples: Smooth,
+    /// Máquinas de efeito (telas RMX 1000 e IGNITE).
+    rmx: rmx::Rmx,
 }
 
 /// Curva do crossfader. 0: os dois lados cheios no meio; 1: corte rápido nas pontas (scratch);
@@ -208,6 +211,7 @@ impl Engine {
             ambient_gain: Smooth::new(0.0, 0.00006),
             master_delay: dsp::DelayLine::new((fs * 0.6) as usize),
             master_delay_samples: Smooth::new(0.0, 0.0005),
+            rmx: rmx::Rmx::new(fs),
         }
     }
 
@@ -385,6 +389,14 @@ impl Engine {
             Cmd::PreviewDetach => self.preview = None,
             Cmd::LineInRoute(r) => self.line_route = r.filter(|&d| d < NUM_DECKS),
             Cmd::MasterDelay(ms) => self.master_delay_samples.set((ms.clamp(0.0, 500.0) / 1000.0) * self.fs as f32),
+            Cmd::Rmx(p) => self.rmx.set(p),
+            Cmd::RmxPad { maq, som } => self.rmx.pad(maq, som),
+            Cmd::RmxApagar { maq, som } => self.rmx.apagar(maq, som),
+            Cmd::RmxSom { maq, som, track } => {
+                if let Some(old) = self.rmx.som(maq, som, track) {
+                    self.discard(old);
+                }
+            }
             other => {
                 // Índice inválido: só descarta (sem alocação; a música vai para a lixeira).
                 if let Cmd::Load { track, .. } | Cmd::SamplerPlay { track, .. } = other {
@@ -502,6 +514,7 @@ impl Engine {
                 }
                 None => false,
             };
+            let grade = self.grade();
             let beat_len = self.live_beat_len();
             for d in 0..NUM_DECKS {
                 let (pre, post) = (&mut self.pre[d][..n], &mut self.post[d][..n]);
@@ -520,9 +533,18 @@ impl Engine {
                 self.pfl_g[d].set(if self.decks[d].pfl { 1.0 } else { 0.0 });
             }
             self.ambient_gain.set(sp_target);
+            // Soma dos decks: `fx` passa pelas máquinas de efeito, `fora` vai direto ao master (os
+            // decks que não são o alvo); `cue` vai para o fone.
+            // Máquinas dormindo (sem uso): tudo direto, sem a conta da divisão.
+            let dorme = self.rmx.dorme();
+            let geral = dorme || self.rmx.alvo_master();
+            let mut fx = [[0.0f32; 2]; BLOCK];
+            let mut fora = [[0.0f32; 2]; BLOCK];
+            let mut cue = [[0.0f32; 2]; BLOCK];
             for i in 0..n {
                 let (ga, gb) = xf_gains(self.xf.next(), self.xf_curve);
                 let mut m = [0.0f32; 2];
+                let mut o = [0.0f32; 2];
                 let mut c = [0.0f32; 2];
                 for d in 0..NUM_DECKS {
                     let g = match self.xf_side[d] {
@@ -531,8 +553,16 @@ impl Engine {
                         _ => 1.0,
                     };
                     let p = self.post[d][i];
-                    m[0] += p[0] * g;
-                    m[1] += p[1] * g;
+                    if dorme {
+                        m[0] += p[0] * g;
+                        m[1] += p[1] * g;
+                    } else {
+                        let e = self.rmx.envio[d].next();
+                        m[0] += p[0] * g * e;
+                        m[1] += p[1] * g * e;
+                        o[0] += p[0] * g * (1.0 - e);
+                        o[1] += p[1] * g * (1.0 - e);
+                    }
                     let pg = self.pfl_g[d].next();
                     if pg > 1e-5 {
                         let q = self.pre[d][i];
@@ -540,14 +570,15 @@ impl Engine {
                         c[1] += q[1] * pg;
                     }
                 }
+                let s = if geral { &mut m } else { &mut o };
                 for v in self.voices.iter_mut() {
                     if !v.playing {
                         continue;
                     }
                     if let Some(t) = &v.track {
                         let (l, r) = t.sample(v.pos);
-                        m[0] += l * 0.8;
-                        m[1] += r * 0.8;
+                        s[0] += l * 0.8;
+                        s[1] += r * 0.8;
                         v.pos += t.sr / self.fs;
                         if v.pos >= t.frames as f64 {
                             v.playing = false;
@@ -557,9 +588,17 @@ impl Engine {
                 let sg = self.ambient_gain.next();
                 // Celular no master: som ambiente, com volume próprio e "abaixar quando um deck toca".
                 if live_master {
-                    m[0] += live[i][0] * sg;
-                    m[1] += live[i][1] * sg;
+                    s[0] += live[i][0] * sg;
+                    s[1] += live[i][1] * sg;
                 }
+                fx[i] = m;
+                fora[i] = o;
+                cue[i] = c;
+            }
+            self.rmx.process(&mut fx[..n], grade);
+            for i in 0..n {
+                let m = [fx[i][0] + fora[i][0], fx[i][1] + fora[i][1]];
+                let c = cue[i];
                 let mg = self.master.next();
                 // Limitador (picos abaixo de -1 dBFS) e, por segurança, o soft clip.
                 let l = self.lim_master.process([m[0] * mg, m[1] * mg]);
@@ -624,6 +663,16 @@ impl Engine {
         (self.fs * 60.0 / bpm.clamp(40.0, 250.0)) as f32
     }
 
+    /// Quem manda no ritmo das máquinas de efeito: o deck tocando mais alto no fader (posição em
+    /// batidas e BPM).
+    fn grade(&self) -> Option<(f64, f64)> {
+        self.decks
+            .iter()
+            .filter(|d| d.playing && d.has_bpm() && d.bpm_eff() > 0.0)
+            .max_by(|a, b| a.fader_v.total_cmp(&b.fader_v))
+            .map(|d| (d.beats_at(d.pos), d.bpm_eff()))
+    }
+
     fn publish(&mut self) {
         medir(&MEDIDOR_FONE_PICO, self.fone_pico);
         medir(&MEDIDOR_MASTER_PICO, self.master_peak[0].max(self.master_peak[1]));
@@ -634,6 +683,7 @@ impl Engine {
                 master_peak: self.master_peak,
                 master_limit: self.lim_master.min_gain,
                 sampler_playing: std::array::from_fn(|i| self.voices[i].playing),
+                rmx: self.rmx.retrato(),
                 sample_rate: self.fs,
             };
             let (ga, gb) = xf_gains(self.xf.cur, self.xf_curve);

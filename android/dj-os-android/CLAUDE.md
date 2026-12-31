@@ -58,6 +58,7 @@ Estudo completo da central (hardware, firmware, recuperação, MCU, medições):
 | Celular no deck (CONFIG → CELULAR) | PipeWire (o DJ OS vira caixa Bluetooth) | Celular pareado no Bluetooth da **central**. O `gocsdk` (uid 0) toca com `AUDIO_FLAG_NO_MEDIA_PROJECTION`, então MediaProjection não pega: `src/phone.rs` escreve `files/celular.sh` e chama o serviço root `messi` (`setprop sys.messi.*` + `ctl.start messi`, dá porque o SELinux é Permissive). O script liga o `r_submix` (bind mount da config de áudio, só na memória) e roda `CapturaRoot` por `app_process`: regra "uid 0 → captura" (`ROUTE_FLAG_LOOP_BACK`, o som some dos alto-falantes da central) e PCM 16 bits 48 kHz pelo socket abstrato `djos_celular`. Desconectou, o ajudante sai. A activity dá play no Bluetooth (sem foco o goc pausa o celular). Registro do ajudante: `/data/local/tmp/djos-celular.log` |
 | Modo da central (CONFIG → SISTEMA) | — | `src/modo.rs`: modo DJ = DJ OS como tela inicial (filtro HOME no manifest) + `pm disable-user` da lista `DESATIVAR`; modo MULTIMÍDIA desfaz. Root pelo `messi` (para o ajudante do celular antes). Logo de boot e detalhes em `docs/desenvolvimento/central-rk3326.md` |
 | Browser de toque (só Android) | — | `src/ui/principal/navegador.rs`: título Nº/Música/BPM/Tom ordena (`Library::ordenar_por`, ↑ ↓ ordem da pasta); coluna Nº = número do arquivo ("01 - ...", playlist do Spotify; `numero_da_faixa`), pasta já vem nessa ordem; segurar o dedo 0,6 s (`segurou`) abre o menu: fila (tag list), fila + automix, apagar (2 toques, `modo::apagar`: normal e, sem permissão, root pelo `autorun`), pasta inteira na fila/automix (`musicas_do_item`, com subpastas); memória interna (`src/interna.rs`): música/pasta de fora do aparelho → "Copiar para a memória interna" (thread de baixa prioridade, mantém a data de modificação = mesma chave da análise, pula o que já tem com o mesmo tamanho, confere espaço com 300 MB de folga), música/pasta de dentro dela → "Tirar da memória interna" (2 toques, no lugar do apagar); depois `Library::relida_interna` refaz só o galho da memória interna e a pesquisa; faixa de prévia embaixo da lista (análise guardada lida por trás, waveform da música inteira; CONFIG → BROWSER desliga); BROWSER/CONFIG da barra de cima funcionam como abas; lupa abre a pesquisa. Fila sem coluna própria: item "▶ Automix · fila" no topo da árvore (`NodeKind::Fila`, `atualizar_fila`, aparece com automix ligado ou fila com música; o nó "Combina com" saiu da árvore); na fila aberta, setas ▲▼ (`setas`, `MOVENDO`: toque = ±1, arrastar a partir delas = solta onde a linha laranja mostra; a lista não rola quando o dedo começa nelas) → `Library::mover_na_fila`; segurar o nó da fila: limpar (2 toques). Pré-escuta no fone (`src/preescuta.rs`: `track::Leitor` lê aos poucos, `Cmd::PreviewAttach` toca só no fone, por cima do knob CUE/MASTER; para ao fechar o browser, carregar no deck ou escolher outra música; ▶ OUVIR começa em `preescuta::COMECO_S` = 12 s) |
+| Máquinas de efeito (só Android) | — | RMX 1000 e IGNITE: controles e pesquisa em [EFEITOS-RMX.md](EFEITOS-RMX.md). Som em `src/engine/rmx/` (depois da soma dos decks, antes do volume do master), telas em `src/ui/rmx.rs`. A tela é a dona do estado (`Tela`) e manda `Params` inteiro (`Cmd::Rmx`) quando muda. Conjunto na barra de cima: EXT liga/desliga, chama = IGNITE, raio = RMX 1000, **uma máquina por vez** (escolher uma desliga a outra). Toque próprio com vários dedos (`Dedos`, lê `Event::Touch`): o egui só entende um. Fora de uso a máquina **dorme** (`Params::usa`, `Rmx::dorme`): tocar sem ela não pode custar nada a mais. CONFIG → CONTROLADORA → misturar efeitos (`rmx_misturar`). Efeito novo não entra se o som for passar de 85% do processador (`CARGA_MAX`, pesos medidos na central em `PESO_*`); passando de 93% por 1 s, os ligados saem sozinhos (`alivia`) |
 
 **Testar o tamanho na central, não no PC**: a tela é 1280×720 em 9" (~0,16 mm por pixel; letra de 12 px
 fica com menos de 1 mm). Foto: `adb exec-out screencap -p > tela.png`.
@@ -78,7 +79,7 @@ código do Linux como estava em 2026-12-11.
   `adb shell am start -n com.djos.android/android.app.NativeActivity`. Registro:
   `adb logcat | grep " djos"` (os `eprintln!` também vão para lá, com o resumo de 1 em 1 minuto).
 - Tela no PC (sem som, 1280×720): `cargo run --release --bin dj-os-android-pc`.
-- Foto da tela no PC (sem precisar da central): `DJOS_FOTO=/caminho/tela.ppm [DJOS_TELA=config|browser]
+- Foto da tela no PC (sem precisar da central): `DJOS_FOTO=/caminho/tela.ppm [DJOS_TELA=config|browser|rmx|ignite]
   ./target/release/dj-os-android-pc` salva a tela depois de ~2 s e fecha. Na central:
   `adb exec-out screencap -p > tela.png`.
 - Testes do motor no PC: `cargo test --release` (ver a regra abaixo).
@@ -108,7 +109,12 @@ para o APK depois de:
     (a escolhida acesa em azul), um toque escolhe; na aba MIXER, desenho do mixer **da REV1** no
     meio com linhas até cada grupo. Manter todas as opções que já existem em `settings.rs`;
   - **teclado na tela** para a pesquisa (desenhado no DJ OS, não o do Android).
-- Manter o **modo de 3 efeitos por lado da REV1** (`fx_rev1`).
+- Manter o **modo de 3 efeitos por lado da REV1** (`fx_rev1`). CONFIG → CONTROLADORA →
+  "Efeitos nos botões FX 1/2/3": 1 POR LADO / 3, UM POR VEZ / 3, JUNTOS (`fx_juntos`: FX 1/2/3
+  acendem e apagam cada um, a alavanca liga os acesos; não entra mais um acima de 85% de carga e
+  acima de 93% por 1 s fica só o último, `App::mediu_carga`). Central, 29/12, por bloco de 10,7 ms:
+  3 efeitos por deck 4,08 ms; keylock com pitch 7,97; com ECHO + FLANGER nos dois decks 9,80; com os
+  3 efeitos 10,67 (não cabe: é a proteção que segura).
 - LEDs da REV1 funcionando (já vão por `midi::SAIDA`; conferir na controladora).
 - Botões físicos da central (power, casinha, voltar, volume + e −) para funções do DJ OS
   (ex.: abrir o browser). Testar quais chegam no app (o power e a casinha o sistema pode segurar).

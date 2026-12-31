@@ -2,6 +2,7 @@
 //! Pensada para 1366x768 e operada pela controladora; o teclado serve para testes.
 
 mod principal;
+mod rmx;
 pub mod skin;
 
 use crate::app::{Loader, SharedApp};
@@ -73,6 +74,8 @@ pub struct DjOsApp {
     wheel: std::cell::Cell<f32>,
     /// Memória por música: último estado de cue/hotcues/loop visto em cada deck.
     persist: [Persist; 4],
+    /// Telas RMX 1000 e IGNITE (o estado dos controles das máquinas de efeito).
+    rmx: rmx::Tela,
 }
 
 /// Cue, hotcues e loop de um deck, para saber quando mudaram e precisam ser salvos.
@@ -142,7 +145,7 @@ impl DjOsApp {
             eprintln!("[djos] placa de vídeo: {renderer}{}", if weak_gpu(&renderer) { " (modo leve automático)" } else { "" });
             app.lock().gpu = renderer;
         }
-        Self { app, cmd, snap, loader, trash, overview: Default::default(), xf: 0.5, frame: 0, search_count: (String::new(), 0), last_frame: std::time::Instant::now(), lim_until: std::time::Instant::now(), history_at: std::time::Instant::now(), resume_saved: String::new(), resume_at: std::time::Instant::now(), wheel: Default::default(), persist: Default::default() }
+        Self { app, cmd, snap, loader, trash, overview: Default::default(), xf: 0.5, frame: 0, search_count: (String::new(), 0), last_frame: std::time::Instant::now(), lim_until: std::time::Instant::now(), history_at: std::time::Instant::now(), resume_saved: String::new(), resume_at: std::time::Instant::now(), wheel: Default::default(), persist: Default::default(), rmx: Default::default() }
     }
 
     /// Atalhos para testar sem a controladora.
@@ -1103,15 +1106,16 @@ impl DjOsApp {
 #[cfg(not(target_os = "android"))]
 impl DjOsApp {
     /// Só no PC: `DJOS_FOTO=arquivo.ppm` salva a tela depois de ~2 s e fecha (para conferir o
-    /// desenho sem a central). `DJOS_TELA=config` ou `browser` abre essa tela antes.
+    /// desenho sem a central). `DJOS_TELA=config`, `browser`, `rmx` ou `ignite` abre essa tela antes.
     fn foto(&mut self, ctx: &egui::Context) {
         let Ok(arquivo) = std::env::var("DJOS_FOTO") else { return };
         let quadro = ctx.cumulative_pass_nr();
         if quadro == 5 {
-            let mut a = self.app.lock();
             match std::env::var("DJOS_TELA").as_deref() {
-                Ok("config") => crate::settings::open(&mut a),
-                Ok("browser") => a.big_browser = true,
+                Ok("config") => crate::settings::open(&mut self.app.lock()),
+                Ok("browser") => self.app.lock().big_browser = true,
+                Ok("rmx") => self.abre_rmx(rmx::RMX1000),
+                Ok("ignite") => self.abre_rmx(rmx::IGNITE),
                 _ => {}
             }
         }
@@ -1272,7 +1276,10 @@ impl eframe::App for DjOsApp {
                     let msg = crate::automix::alternar(&mut a, &self.cmd);
                     a.toast(msg);
                 }
-                let relogio = mono(&p, amr.right_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, chrono::Local::now().format("%H:%M").to_string(), 18.0, TEXT);
+                // As duas máquinas de efeito.
+                let na_frente = !cfg_aberto && !browser_aberto;
+                let fim = self.seletor_rmx(ui, &p, amr.right() + 12.0, top.top() + 4.0, na_frente);
+                let relogio = mono(&p, pos2(fim + 16.0, top.center().y), Align2::LEFT_CENTER, chrono::Local::now().format("%H:%M").to_string(), 18.0, TEXT);
                 // Botão do Bluetooth (só no aparelho): tocar alterna desligado → master → retorno.
                 let btr = Rect::from_min_size(pos2(top.left() + 150.0, top.top() + 4.0), vec2(250.0, 26.0));
                 let on = bt_mode != crate::bluetooth::BtMode::Off;
@@ -1290,36 +1297,21 @@ impl eframe::App for DjOsApp {
                 }
                 // Áudio parado: o motor ainda não rodou nenhum bloco depois de 3 s.
                 let audio_dead = snap.sample_rate == 0.0 && self.frame > 180;
-                // Na barra só o resumo; o texto completo fica em CONFIG → ÁUDIO.
-                let audio = if audio.starts_with(crate::pw_out::NO_OUTPUT) || audio.starts_with("SEM ÁUDIO") || audio.contains("FONE SEM SOM") {
-                    audio
-                } else if audio.contains("DDJ-REV1") {
-                    "Áudio: DDJ-REV1".to_string()
-                } else if audio.is_empty() || audio.contains("abrindo") {
-                    audio
-                } else {
-                    "Áudio: saída da central (sem fone)".to_string()
-                };
-                let audio = if audio_dead { format!("ÁUDIO PARADO · {audio}") } else { audio };
+                // Som e controladora funcionando não aparecem aqui (estão em CONFIG); só o que está
+                // errado, à direita do relógio.
+                let no_out = audio.starts_with(crate::pw_out::NO_OUTPUT) || audio.starts_with("SEM ÁUDIO") || audio.contains("FONE SEM SOM");
                 let midi_ok = midi.contains("conectada") && !midi.contains("des");
-                // Cortado no relógio quando a tela está ampliada (não passa por cima de nada).
-                let livre = Rect::from_min_max(pos2(relogio.right() + 12.0, top.top()), pos2(top.right() - 150.0, top.bottom()));
-                let largura = |t: &str, tam: f32| p.layout_no_wrap(t.to_string(), FontId::proportional(letra(tam)), TEXT).size().x;
-                let midi = if largura(&midi, 13.0) <= livre.width() {
-                    midi
+                let (aviso, col) = if audio_dead {
+                    (format!("ÁUDIO PARADO · {audio}"), RED)
+                } else if no_out {
+                    (audio, ORANGE)
+                } else if !midi_ok {
+                    ("SEM CONTROLADORA".to_string(), ORANGE)
                 } else {
-                    // Sem espaço: só "REV1", verde ligada e laranja desligada.
-                    "REV1".to_string()
+                    (String::new(), DIM)
                 };
-                let mr = text(&p.with_clip_rect(livre), top.right_center() - vec2(150.0, 0.0), Align2::RIGHT_CENTER, &midi, 13.0, if midi_ok { ACCENT } else { ORANGE });
-                // Estado do áudio entre o relógio e a controladora, cortado se não couber.
-                let no_out = audio.starts_with(crate::pw_out::NO_OUTPUT);
-                let ar = Rect::from_min_max(pos2(relogio.right() + 16.0, top.top()), pos2(mr.left() - 16.0, top.bottom()));
-                let col = if audio_dead { RED } else if no_out { ORANGE } else { DIM };
-                // Só aparece inteiro (cortado ficava ilegível); o texto completo está em CONFIG → ÁUDIO.
-                if largura(&audio, 12.0) <= ar.width() || audio_dead {
-                    text(&p.with_clip_rect(ar), pos2(ar.right(), top.center().y), Align2::RIGHT_CENTER, &audio, 12.0, col);
-                }
+                let livre = Rect::from_min_max(pos2(relogio.right() + 16.0, top.top()), pos2(top.right() - 150.0, top.bottom()));
+                text(&p.with_clip_rect(livre), livre.left_center(), Align2::LEFT_CENTER, &aviso, 13.0, col);
                 // Limitador trabalhando (baixou mais de 0,3 dB): "LIM" por 1 s ao lado do medidor.
                 if snap.master_limit > 0.0 && snap.master_limit < 0.966 {
                     self.lim_until = std::time::Instant::now() + Duration::from_secs(1);
@@ -1369,11 +1361,14 @@ impl eframe::App for DjOsApp {
             if (ctx.zoom_factor() - 1.0).abs() > 0.001 {
                 ctx.set_zoom_factor(1.0);
             }
+            let na_rmx = !settings_open && !big && self.rmx.aberta;
             if settings_open {
                 self.draw_settings(ui, &p, body);
                 if search_open {
                     self.draw_search(ui, &p, body);
                 }
+            } else if na_rmx {
+                self.draw_rmx(ui, &p, body, &snap, side, &tracks);
             } else if !big {
                 // Tela principal (src/ui/principal.rs): 2 ou 4 decks, estilo equipamento de cabine.
                 let zoom = ZOOMS[zoom_idx.min(ZOOMS.len() - 1)];
@@ -1389,6 +1384,15 @@ impl eframe::App for DjOsApp {
                 if self.app.lock().search.is_some() {
                     self.draw_search(ui, &p, body);
                 }
+            }
+
+            // Os controles das máquinas de efeito vão ao motor com ou sem a tela delas aberta.
+            let misturar = self.app.lock().settings.rmx_misturar;
+            if let Some(msg) = self.rmx.passo(na_rmx, misturar, ctx.input(|i| i.time), &self.cmd) {
+                self.app.lock().toast(msg);
+            }
+            if let Some(carga) = self.rmx.mediu.take() {
+                self.app.lock().mediu_carga(carga, &self.cmd);
             }
 
             let foot = Rect::from_min_max(pos2(full.left(), full.bottom() - footer_h), full.max);

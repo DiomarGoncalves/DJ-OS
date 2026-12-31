@@ -219,6 +219,40 @@ fn efeitos_tres_por_lado_como_na_rev1() {
     assert_eq!((led(0x70), led(0x71), led(0x72)), (Some(0), Some(0x7F), Some(0)));
 }
 
+/// CONFIG → CONTROLADORA → Efeitos nos botões FX: "3, JUNTOS" (ex.: ECHO + FLANGER).
+#[test]
+fn efeitos_juntos_nos_botoes_fx() {
+    let mut r = rig();
+    {
+        let mut a = r.app.lock();
+        a.settings.fx_rev1 = true;
+        a.settings.fx_juntos = true;
+    }
+    // ECHO (FX 1) já aceso; FX 3 acende o FLANGER junto, sem apagar o outro.
+    assert_eq!(r.send([0x94, 0x72, 0x7F]), ["FxLevel { deck: 0, slot: 2, v: 0.6 }"]);
+    assert_eq!(r.app.lock().fx_sel[0], [true, false, true]);
+    // A alavanca liga os dois e desliga tudo ao voltar.
+    assert_eq!(r.send([0x94, 0x47, 0x7F]), ["FxActive { deck: 0, slot: 2, on: true }", "FxActive { deck: 0, slot: 0, on: true }"]);
+    // O knob dá a força dos dois; SHIFT + FX 3 muda a batida só do último aceso.
+    r.send([0xB4, 0x02, 0x7F]);
+    assert_eq!(r.send([0xB4, 0x22, 0x7F]), ["FxLevel { deck: 0, slot: 0, v: 1.0 }", "FxLevel { deck: 0, slot: 2, v: 1.0 }"]);
+    assert!(r.send([0x94, 0x07, 0x7F])[0].starts_with("FxBeats { deck: 0, slot: 2"));
+    // Com a alavanca ligada: entra e sai na hora.
+    assert_eq!(r.send([0x94, 0x71, 0x7F]), ["FxLevel { deck: 0, slot: 1, v: 1.0 }", "FxActive { deck: 0, slot: 1, on: true }"]);
+    assert_eq!(r.send([0x94, 0x71, 0x7F]), ["FxActive { deck: 0, slot: 1, on: false }"]);
+    // Processador cheio: não entra mais um.
+    r.app.lock().carga = 82.0;
+    assert!(r.send([0x94, 0x71, 0x7F]).is_empty());
+    assert_eq!(r.app.lock().fx_sel[0], [true, false, true]);
+    assert_eq!(r.send([0x94, 0x47, 0x00]).len(), 3);
+    // Alavanca com pouca folga: entra só o de agora (apagado o último, volta a ser o primeiro).
+    assert_eq!(r.send([0x94, 0x47, 0x7F]), ["FxActive { deck: 0, slot: 0, on: true }"]);
+    assert_eq!(r.app.lock().fx_sel[0], [true, false, false]);
+    // O único aceso não apaga.
+    assert!(r.send([0x94, 0x70, 0x7F]).is_empty());
+    assert_eq!(r.app.lock().fx_sel[0], [true, false, false]);
+}
+
 // --------------------------------------------------------------------- pads
 
 #[test]
